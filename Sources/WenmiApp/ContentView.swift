@@ -172,7 +172,7 @@ struct ContentView:View {
             Text("保存设置后刷新清单；已有正文不自动重算。刷新只处理变化，重试处理异常，全量重建重新提取全部正文。范围按当前所选文件夹，未选择时为全部。").font(.caption).foregroundStyle(.secondary)
             HStack {Button("重试异常文件") {model.indexer.retry(rootID:model.rootID);model.showSettings=false};Button("全量重建…") {model.rebuildIndex()};Button("打开索引数据目录") {model.open(model.dataURL.path)};Spacer()}
             Text("常见格式直接解析。旧版 Word 优先使用系统轻量提取，无法提取时回退；PowerPoint 使用本机 LibreOffice 独立配置目录。尚未提供 AnyTXT 私有索引导入、OCR 或自动云文件下载。").font(.caption).foregroundStyle(.secondary)
-            Divider();HStack {Text("文觅 1.2.0 · Apple Silicon").font(.caption).foregroundStyle(.secondary);Spacer();Button("取消") {model.showSettings=false};Button("保存") {model.saveSettings()}.buttonStyle(.borderedProminent).tint(teal)}
+            Divider();HStack {Text("文觅 \(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—") · Apple Silicon").font(.caption).foregroundStyle(.secondary);Spacer();Button("取消") {model.showSettings=false};Button("保存") {model.saveSettings()}.buttonStyle(.borderedProminent).tint(teal)}
         }.padding(28).frame(width:570)
     }
     private func snippet(_ text:String,_ range:NSRange)->String {let ns=text as NSString,start=max(0,range.location-25),end=min(ns.length,NSMaxRange(range)+60);return ns.substring(with:ns.rangeOfComposedCharacterSequences(for:NSRange(location:start,length:end-start))).replacingOccurrences(of:"\n",with:" ")}
