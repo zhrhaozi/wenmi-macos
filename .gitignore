@@ -1,0 +1,39 @@
+# Build output and local development environments
+.build/
+.build-release/
+.swiftpm/
+target/
+dist/
+build/
+.cargo/
+.rustup/
+*.app/
+*.dmg
+*.zip
+*.dSYM/
+
+# Private runtime data and diagnostic artifacts
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.log
+*.ips
+*.trace
+*.xcresult/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*
+Backups/
+test-index/
+test-documents/
+
+# Editor and operating-system metadata
+.DS_Store
+._*
+.idea/
+.vscode/
+*.swp

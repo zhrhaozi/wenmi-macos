@@ -1,0 +1,16 @@
+Wenmi 1.0.0 third-party components
+
+Calamine 0.31.0: MIT License. https://github.com/tafia/calamine
+Rust dependency versions are locked in SheetParser/Cargo.lock.
+Full bundled dependency notices are in THIRD_PARTY_LICENSES.txt.
+
+Apple system frameworks and libraries: Foundation, AppKit, SwiftUI, PDFKit,
+CoreServices, Compression, SQLite3 and zlib are linked from macOS.
+
+LibreOffice is NOT bundled or modified. For legacy Word and PowerPoint,
+Wenmi invokes the user's existing /Applications/LibreOffice.app with a private
+temporary profile and file copy. LibreOffice remains independently installed.
+https://www.libreoffice.org/about-us/licenses/
+
+Test fixtures downloaded from Calamine are used for validation only. They are
+not bundled into the application. See validation evidence for source URLs.
