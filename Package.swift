@@ -10,6 +10,7 @@ let package = Package(
         .executableTarget(name: "WenmiApp", dependencies: ["WenmiCore"]),
         .executableTarget(name: "WenmiWorker", dependencies: ["WenmiCore"]),
         .executableTarget(name: "WenmiCLI", dependencies: ["WenmiCore"]),
-        .testTarget(name: "WenmiCoreTests", dependencies: ["WenmiCore"])
+        .testTarget(name: "WenmiCoreTests", dependencies: ["WenmiCore"]),
+        .testTarget(name: "WenmiAppTests", dependencies: ["WenmiApp", "WenmiCore"])
     ], swiftLanguageVersions: [.v5]
 )

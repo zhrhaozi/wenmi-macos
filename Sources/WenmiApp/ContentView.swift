@@ -43,8 +43,7 @@ struct ContentView:View {
         .onChange(of:model.category) {_,_ in model.search()}.onChange(of:model.allTerms) {_,_ in model.search()}
         .onChange(of:model.onlyExcluded) {_,_ in model.search()}
         .onChange(of:model.rootID) {_,_ in model.search()}.onChange(of:model.onlyIssues) {_,_ in model.search()}.onChange(of:model.sort) {_,_ in model.search()}
-        .onChange(of:model.hitIndex) {_,_ in model.selectPreviewHit()}
-        .onChange(of:model.selected) {_,_ in model.hitIndex=0;model.renderedMarkdown=false;model.updatePreview()}
+        .onChange(of:model.selected) {_,_ in model.updatePreview()}
         .sheet(isPresented:$model.showSettings) {settings}
         .alert("提示",isPresented:Binding(get:{!model.message.isEmpty},set:{if !$0 {model.message=""}})) {Button("知道了") {model.message=""}} message:{Text(model.message)}
         .onAppear {searchFocused=true}
@@ -130,9 +129,9 @@ struct ContentView:View {
                 HStack {
                     Text("正文预览").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     if model.previewPages.count>1 && !model.renderedMarkdown {
-                        Button("上一段") {model.previewPage=max(0,model.previewPage-1)}.disabled(model.previewPage==0)
+                        Button("上一段") {model.showPreviewPage(model.previewPage-1)}.disabled(model.previewPage==0)
                         Text("\(model.previewPage+1)/\(model.previewPages.count)").font(.caption.monospacedDigit())
-                        Button("下一段") {model.previewPage=min(model.previewPages.count-1,model.previewPage+1)}.disabled(model.previewPage>=model.previewPages.count-1)
+                        Button("下一段") {model.showPreviewPage(model.previewPage+1)}.disabled(model.previewPage>=model.previewPages.count-1)
                     }
                     if ["md","markdown"].contains(result.file.ext) {Picker("视图",selection:$model.renderedMarkdown) {Text("原文 / 定位").tag(false);Text("排版").tag(true)}.labelsHidden().pickerStyle(.segmented).frame(width:155)}
                     Spacer();Text(result.hits.isEmpty ? "无正文命中" : "\(model.hitIndex+1) / \(result.hits.count)"+(result.hits.count >= MatchEngine.displayHitLimit ? "+ 处 · 首批定位" : " 处")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -141,7 +140,7 @@ struct ContentView:View {
                 Divider()
                 if model.renderedMarkdown {
                     MarkdownPreview(source:String(result.segments.dropFirst().map(\.text).joined(separator:"\n\n").prefix(200000)))
-                } else {TextPreview(snapshot:snapshot,hitIndex:model.hitIndex,pageIndex:model.previewPage).frame(maxHeight:.infinity)}
+                } else {TextPreview(snapshot:snapshot,hitIndex:model.hitIndex,pageIndex:model.previewPage,navigation:model.previewNavigation).frame(maxHeight:.infinity)}
                 if !result.hits.isEmpty {
                     Divider()
                     VStack(alignment:.leading,spacing:0) {
@@ -149,10 +148,10 @@ struct ContentView:View {
                         ScrollViewReader {proxy in
                             ScrollView {LazyVStack(alignment:.leading,spacing:2) {
                                 ForEach(Array(result.hits.enumerated()),id:\.element.id) {index,hit in
-                                    Button {model.hitIndex=index;model.renderedMarkdown=false} label:{HStack(alignment:.top,spacing:10) {Text("\(index+1)").font(.system(size:10,design:.monospaced)).foregroundStyle(.secondary).frame(width:24);VStack(alignment:.leading,spacing:3) {Text(result.segments[hit.segment].location).font(.system(size:10,weight:.medium)).foregroundStyle(teal);Text(snippet(result.segments[hit.segment].text,hit.range)).font(.system(size:11)).lineLimit(1).foregroundStyle(.primary)};Spacer()}.padding(.horizontal,14).padding(.vertical,7).background(index==model.hitIndex ? teal.opacity(0.08) : Color.clear)}.buttonStyle(.plain).id(index)
+                                    Button {model.selectHit(index)} label:{HStack(alignment:.top,spacing:10) {Text("\(index+1)").font(.system(size:10,design:.monospaced)).foregroundStyle(.secondary).frame(width:24);VStack(alignment:.leading,spacing:3) {Text(result.segments[hit.segment].location).font(.system(size:10,weight:.medium)).foregroundStyle(teal);Text(snippet(result.segments[hit.segment].text,hit.range)).font(.system(size:11)).lineLimit(1).foregroundStyle(.primary)};Spacer()}.padding(.horizontal,14).padding(.vertical,7).background(index==model.hitIndex ? teal.opacity(0.08) : Color.clear)}.buttonStyle(.plain).id(index)
                                 }
                             }}.onChange(of:model.hitIndex) {_,new in proxy.scrollTo(new,anchor:.center)}
-                        }
+                        }.id(result.id)
                     }.frame(height:160)
                 }
             }.background(Color(nsColor:.textBackgroundColor))
