@@ -87,6 +87,24 @@ final class OptimizationTests:XCTestCase {
         let other=Indexer(database:db,worker:script);XCTAssertTrue(other.snapshot().paused)
         try worker(delay:0.05);index.pause(false);wait{db.stats()["ready"]==1};q.query="恢复完成";XCTAssertEqual(try db.search(q).results.count,1)
     }
+    func testPausedRefreshReportsPendingScanWithoutProcessingUntilExplicitResume() throws {
+        let db=try database(),root=temp.appendingPathComponent("paused-library"),file=root.appendingPathComponent("new.txt")
+        try write(file,"只有明确恢复后才能发现和索引")
+        try db.addRoot(root.path);try db.setSetting("paused","1");try db.setSetting("mode","快速");try db.setSetting("reconcileSeconds","0")
+        let index=Indexer(database:db,worker:URL(fileURLWithPath:"/unused"));defer{index.shutdown()}
+        XCTAssertTrue(index.snapshot().maintenancePending)
+        index.start(watching:false)
+        index.requestScan(rootID:try XCTUnwrap(db.roots().first?.id))
+        Thread.sleep(forTimeInterval:0.1)
+        let paused=index.snapshot()
+        XCTAssertTrue(paused.paused);XCTAssertTrue(paused.scanPending);XCTAssertFalse(paused.working);XCTAssertFalse(paused.scanning)
+        XCTAssertEqual(db.setting("paused"),"1");XCTAssertEqual(db.coverage().total,0);XCTAssertNil(try db.record(path:file.path))
+        index.pause(false)
+        wait{db.coverage().body==1 && !index.snapshot().working}
+        let idle=index.snapshot();XCTAssertFalse(idle.scanPending);XCTAssertFalse(idle.maintenancePending);XCTAssertFalse(idle.paused)
+        index.pause(true);index.requestScan();Thread.sleep(forTimeInterval:0.1)
+        XCTAssertEqual(db.coverage().body,1);XCTAssertEqual(db.coverage().pending,0);XCTAssertTrue(index.snapshot().scanPending);XCTAssertEqual(db.setting("paused"),"1")
+    }
     func testExclusionsMatchAbsoluteRelativeNamesPackagesAndOfficeTemps() throws {
         let policy=ExclusionPolicy("work\nrelative/cache\n/tmp/library/exact")
         for path in ["/tmp/library/work/a.txt","/tmp/library/x/work/a.txt","/tmp/library/relative/cache/a.txt","/tmp/library/exact/a.txt","/tmp/library/.~a.xlsx","/tmp/library/~$b.docx"] {XCTAssertTrue(policy.excludes(path,root:"/tmp/library"),path)}

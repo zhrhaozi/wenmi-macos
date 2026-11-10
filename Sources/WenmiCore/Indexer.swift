@@ -6,6 +6,9 @@ import CPlatform
 public struct IndexProgress:Sendable,Equatable {
     public var phase="等待添加文件夹";public var current="";public var paused=false;public var pausing=false;public var scanning=false;public var processed=0;public var error="";public var generation=0
     public var refreshMessage="";public var currentRoot:Int64?;public var changes=0
+    // Snapshot-only scheduling state. File coverage does not include directory
+    // reconciliation or maintenance that has not yet created file tasks.
+    public var scanPending=false;public var maintenancePending=false;public var working=false
     public init() {}
 }
 public final class Indexer:@unchecked Sendable {
@@ -22,7 +25,11 @@ public final class Indexer:@unchecked Sendable {
         if wm_no_materialize() != 0 {progress.error="系统未能启用禁止云文件隐式下载策略，索引已暂停";progress.paused=true}
     }
     private func protected<T>(_ work:()->T)->T {lock.lock();defer{lock.unlock()};return work()}
-    public func snapshot()->IndexProgress {protected{progress}}
+    public func snapshot()->IndexProgress {protected{
+        var result=progress
+        result.scanPending=requested;result.maintenancePending = !operations.isEmpty;result.working=running
+        return result
+    }}
     public func start(watching:Bool=true) {if watching {refreshWatcher()};requestScan();updateMaintenanceInterval()}
     public func updateMaintenanceInterval() {
         timer?.cancel();timer=nil

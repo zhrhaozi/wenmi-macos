@@ -30,12 +30,12 @@ struct ContentView:View {
             Divider()
             HStack(spacing:12) {
                 Circle().fill(model.progress.paused ? Color.orange : teal).frame(width:7,height:7)
-                Text(model.progress.phase).font(.caption)
+                Text(model.indexStatus.footer).font(.caption).lineLimit(1).help(model.indexStatus.footer)
                 if !model.progress.current.isEmpty {Text(model.progress.current).font(.caption).foregroundStyle(.secondary).lineLimit(1)}
                 Spacer()
                 if !model.progress.error.isEmpty {Text(model.progress.error).font(.caption).foregroundStyle(.orange).lineLimit(1).help(model.progress.error)}
                 Text("有正文 \(model.ready) / 纳入 \(model.total)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                Button(model.progress.pausing ? "正在暂停…" : model.progress.paused ? "继续索引" : "暂停索引") {model.indexer.pause(!model.progress.paused);model.refresh()}.controlSize(.small).disabled(model.progress.pausing)
+                Button(model.indexStatus.toggleTitle) {model.indexer.pause(!model.progress.paused);model.refresh()}.controlSize(.small).disabled(model.progress.pausing).help(model.indexStatus.toggleHelp)
             }.padding(.horizontal,20).padding(.vertical,10).background(Color(nsColor:.windowBackgroundColor))
         }
         .background(Color(nsColor:.windowBackgroundColor))
@@ -57,7 +57,7 @@ struct ContentView:View {
                 VStack(alignment:.leading,spacing:3) {
                     ForEach(model.roots) {root in
                         Button {model.rootID=root.id;model.onlyIssues=false;model.onlyExcluded=false} label:{HStack(alignment:.top,spacing:9) {Image(systemName:root.status=="online" ? "folder" : "folder.badge.questionmark").foregroundStyle(root.status=="online" ? teal : .orange);VStack(alignment:.leading,spacing:3) {Text(URL(fileURLWithPath:root.path).lastPathComponent).lineLimit(1);Text(root.message.isEmpty ? root.path : root.message).font(.system(size:10)).foregroundStyle(.secondary).lineLimit(2)
-                            if let c=model.rootCoverages[root.id] {Text("已处理 \(c.processed)/\(c.total) · 待处理 \(c.pending)\n需关注 \(c.issues)"+(model.progress.currentRoot==root.id ? " · 当前目录" : "")).font(.system(size:10)).foregroundStyle(.secondary)}};Spacer(minLength:0)}}.buttonStyle(SidebarButton(selected:model.rootID==root.id)).help(root.path).contextMenu {Button("刷新此文件夹") {model.indexer.requestScan(rootID:root.id)};Button("在 Finder 中显示") {model.reveal(root.path)};Button("移除索引…",role:.destructive) {model.removeFolder(root)}}
+                            if let c=model.rootCoverages[root.id] {Text("已处理 \(c.processed)/\(c.total) · 待处理 \(c.pending)\n需关注 \(c.issues)"+(model.progress.currentRoot==root.id ? " · 当前目录" : "")).font(.system(size:10)).foregroundStyle(.secondary)}};Spacer(minLength:0)}}.buttonStyle(SidebarButton(selected:model.rootID==root.id)).help(root.path).contextMenu {Button(model.progress.paused ? "安排刷新此文件夹（恢复后执行）" : "刷新此文件夹") {model.indexer.requestScan(rootID:root.id);model.refresh()};Button("在 Finder 中显示") {model.reveal(root.path)};Button("移除索引…",role:.destructive) {model.removeFolder(root)}}
                     }
                     if model.roots.isEmpty {Text("添加常用文件夹后，\n在这里管理索引范围。").font(.caption).foregroundStyle(.secondary).lineSpacing(5).padding(10)}
                 }.padding(.horizontal,10).padding(.top,8)
@@ -68,24 +68,33 @@ struct ContentView:View {
                 Button {model.onlyExcluded=true;model.onlyIssues=false;model.rootID=nil} label:{Label("已排除 · 保留缓存 \(model.coverage.excluded)",systemImage:"archivebox")}.buttonStyle(SidebarButton(selected:model.onlyExcluded)).padding(.horizontal,10)
             }
             VStack(alignment:.leading,spacing:9) {
-                HStack {Text("任务处理进度").font(.caption.weight(.medium));Spacer();Text(model.total==0 ? "—" : "\(Int(Double(model.coverage.processed)/Double(model.total)*100))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)}
-                ProgressView(value:Double(model.coverage.processed),total:Double(max(1,model.total))).tint(teal)
+                HStack {Text("文件处理 · 全部目录").font(.caption.weight(.medium));Spacer(minLength:4);Text(model.indexStatus.queueStatus).font(.caption.monospacedDigit()).foregroundStyle(.secondary)}.help("处理进度仅统计已发现的文件，包含部分、失败、受限和云端结果；不代表全部正文提取成功。目录核对另行显示。")
+                if let fraction=model.indexStatus.fraction {ProgressView(value:fraction).tint(teal)}
+                else if model.indexStatus.indeterminate {ProgressView().controlSize(.small).frame(maxWidth:.infinity,alignment:.leading)}
+                Text(model.indexStatus.queueDetail).font(.system(size:10)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 Text("待处理 \(model.coverage.pending) · 有正文 \(model.ready)/\(model.total)").font(.system(size:10)).foregroundStyle(.secondary)
                 Text("正常 \(model.stats["ready"] ?? 0) · 部分 \(model.stats["partial"] ?? 0)\n失败 \(model.stats["error"] ?? 0) · 受限 \(model.stats["limited"] ?? 0) · 云端 \(model.stats["cloud"] ?? 0)").font(.system(size:10)).foregroundStyle(.secondary)
                 if model.coverage.unknown>0 {Text("旧缓存正文核验中 \(model.coverage.unknown)").font(.system(size:10)).foregroundStyle(.secondary)}
-                HStack {
-                    Button(model.progress.pausing ? "正在暂停…" : model.progress.paused ? "继续索引" : "暂停索引") {model.indexer.pause(!model.progress.paused);model.refresh()}.disabled(model.progress.pausing)
-                    Button("刷新索引") {model.refreshIndex()}
+                Text(model.indexStatus.activity).font(.caption.weight(.medium)).foregroundStyle(model.progress.paused ? Color.orange : teal)
+                ViewThatFits(in:.horizontal) {
+                    HStack {indexToggle;indexRefresh}
+                    VStack(alignment:.leading,spacing:6) {indexToggle;indexRefresh}
                 }.controlSize(.small)
                 HStack {
-                    Text("范围："+(model.rootID.flatMap {id in model.roots.first{$0.id==id}.map{URL(fileURLWithPath:$0.path).lastPathComponent}} ?? "全部文件夹")).font(.system(size:10)).lineLimit(1)
-                    if model.rootID != nil {Button("刷新全部") {model.refreshIndex(all:true)}.buttonStyle(.borderless).font(.system(size:10))}
+                    Text("刷新范围："+(model.rootID.flatMap {id in model.roots.first{$0.id==id}.map{URL(fileURLWithPath:$0.path).lastPathComponent}} ?? "全部文件夹")).font(.system(size:10)).lineLimit(1)
+                    if model.rootID != nil {Button(model.progress.paused ? "安排全部" : "刷新全部") {model.refreshIndex(all:true)}.buttonStyle(.borderless).font(.system(size:10)).disabled(model.progress.pausing).help(model.progress.paused ? "安排刷新全部文件夹，恢复后执行；不会解除暂停。" : "核对全部文件夹，只处理新增和变化的文件。")}
                 }.foregroundStyle(.secondary)
-                Text(model.progress.refreshMessage).font(.system(size:10)).foregroundStyle(.secondary).lineLimit(3)
+                if !model.indexStatus.refreshFeedback.isEmpty {Text(model.indexStatus.refreshFeedback).font(.system(size:10)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
                 Text("文件夹轮转 · 目录内小文件优先").font(.system(size:10)).foregroundStyle(.tertiary)
             }.padding(14).background(teal.opacity(0.045))
             Text("离线使用 · 无预览次数限制").font(.system(size:10)).foregroundStyle(.tertiary).padding(17)
         }.background(Color(nsColor:.controlBackgroundColor).opacity(0.45))
+    }
+    private var indexToggle:some View {
+        Button(model.indexStatus.toggleTitle) {model.indexer.pause(!model.progress.paused);model.refresh()}.disabled(model.progress.pausing).help(model.indexStatus.toggleHelp).fixedSize()
+    }
+    private var indexRefresh:some View {
+        Button(model.indexStatus.refreshTitle) {model.refreshIndex()}.disabled(model.roots.isEmpty || model.progress.pausing).help(model.indexStatus.refreshHelp).fixedSize()
     }
     private var filters:some View {
         HStack(spacing:12) {

@@ -39,6 +39,7 @@ import WenmiCore
     var previewPages:[PreviewWindow] {selectedPreview?.pages ?? []}
     var total:Int {coverage.total}
     var ready:Int {coverage.body}
+    var indexStatus:IndexStatusPresentation {IndexStatusPresentation(progress:progress,coverage:coverage,rootCount:roots.count,rootsNeedAttention:roots.contains{$0.status != "online" || !$0.message.isEmpty})}
     var issues:Int {["error","limited","partial","cloud"].reduce(0) {$0+(stats[$1] ?? 0)}}
     func refresh() {
         let fresh=indexer.snapshot()
