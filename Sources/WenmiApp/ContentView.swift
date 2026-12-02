@@ -74,6 +74,10 @@ struct ContentView:View {
                 Text(model.indexStatus.queueDetail).font(.system(size:10)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 Text("待处理 \(model.coverage.pending) · 有正文 \(model.ready)/\(model.total)").font(.system(size:10)).foregroundStyle(.secondary)
                 Text("正常 \(model.stats["ready"] ?? 0) · 部分 \(model.stats["partial"] ?? 0)\n失败 \(model.stats["error"] ?? 0) · 受限 \(model.stats["limited"] ?? 0) · 云端 \(model.stats["cloud"] ?? 0)").font(.system(size:10)).foregroundStyle(.secondary)
+                if let cached = model.stats["cached"], cached > 0 {
+                    Text("沿用旧索引 \(cached)").font(.system(size:10)).foregroundStyle(.secondary)
+                        .help("已保留可搜索的正文。旧版重新排队时清除了这些文件的提取状态说明。")
+                }
                 if model.coverage.unknown>0 {Text("旧缓存正文核验中 \(model.coverage.unknown)").font(.system(size:10)).foregroundStyle(.secondary)}
                 Text(model.indexStatus.activity).font(.caption.weight(.medium)).foregroundStyle(model.progress.paused ? Color.orange : teal)
                 ViewThatFits(in:.horizontal) {
@@ -135,7 +139,7 @@ struct ContentView:View {
         }.background(Color(nsColor:.textBackgroundColor))
     }
     static func warningColor(for file:FileRecord)->Color {
-        file.status=="ready" && !file.stale ? .secondary : .orange
+        file.needsAttention ? .orange : .secondary
     }
     static func warningText(for file:FileRecord)->String {
         (file.stale ? "原文件已变化，当前显示上次缓存。 " : "")+file.warning

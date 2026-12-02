@@ -120,7 +120,7 @@ struct ResultsTable: NSViewRepresentable {
             let status = statusText(file)
             cell.toolTip = "\(file.path)\n\(status)" + (result.hitCount == 0 ? "" : " · \(result.hitCount)\(result.hitCount >= MatchEngine.displayHitLimit ? "+" : "") 处命中") + (file.warning.isEmpty ? "" : "\n\(file.warning)")
             if key == .name {
-                let needsAttention = file.status != "ready" || file.stale
+                let needsAttention = file.needsAttention
                 cell.imageView?.image = NSImage(systemSymbolName: needsAttention ? "exclamationmark.circle" : icon(file.ext), accessibilityDescription: status)
                 cell.imageView?.contentTintColor = needsAttention ? .systemOrange : .secondaryLabelColor
             }
@@ -187,7 +187,7 @@ struct ResultsTable: NSViewRepresentable {
             return "doc.text"
         }
         private func statusText(_ file: FileRecord) -> String {
-            let states = ["ready":"正文可用", "queued":"待索引", "parsing":"提取中", "cloud":"待下载", "partial":"部分可用", "limited":"已截断", "error":"解析失败"]
+            let states = ["ready":"正文可用", "cached":"沿用旧索引", "queued":"待索引", "parsing":"提取中", "cloud":"待下载", "partial":"部分可用", "limited":"已截断", "error":"解析失败"]
             return (states[file.status] ?? file.status) + (file.stale ? " · 旧缓存" : "")
         }
     }

@@ -42,6 +42,176 @@ final class Stage1M2Tests: XCTestCase {
         }
     }
 
+    func testCompletedIndexSurvivesTwoPauseResumeCyclesWithNewDeviceNumber() throws {
+        let db = try Database(url: temp.appendingPathComponent("data/index.sqlite"))
+        let directory = temp.appendingPathComponent("docs")
+        let url = directory.appendingPathComponent("example.txt")
+        try write(url, "首次正文")
+        try db.addRoot(directory.path)
+        let root = try XCTUnwrap(db.roots().first)
+        let initial = try FileStamp.read(url.path)
+        XCTAssertNotNil(initial.volumeUUID)
+        try db.discover(rootID: root.id, path: url.path, stamp: initial)
+        let file = try XCTUnwrap(db.queued())
+        try db.commit(file, document: ParsedDocument(segments: [Segment("正文", "首次正文")], parser: "test"))
+        let indexedAt = try XCTUnwrap(db.record(file.id)).indexedAt
+        try db.setSetting("paused", "1")
+        let indexer = Indexer(database: db, worker: URL(fileURLWithPath: "/unused")) { path in
+            var stamp = try FileStamp.read(path)
+            stamp.device += 5
+            return stamp
+        }
+        defer { indexer.shutdown() }
+        indexer.start(watching: false)
+        for _ in 0..<2 {
+            indexer.requestScan()
+            indexer.pause(false)
+            wait { let p = indexer.snapshot(); return !p.working && !p.scanPending }
+            XCTAssertEqual(db.coverage().pending, 0)
+            XCTAssertEqual(try db.record(file.id)?.indexedAt, indexedAt)
+            XCTAssertEqual(try db.record(file.id)?.status, "ready")
+            indexer.pause(true)
+        }
+        try write(url, "更新正文")
+        indexer.requestScan()
+        indexer.pause(false)
+        wait { (try? db.record(file.id)?.indexedAt) != indexedAt && !indexer.snapshot().working }
+        XCTAssertEqual(try db.segments(file.id).last?.text, "更新正文")
+    }
+
+    func testVolumeIdentityKeepsRealChangesAndMissingUUIDConservative() throws {
+        let path = temp.appendingPathComponent("source.txt")
+        try write(path, "same size")
+        let original = try FileStamp.read(path.path)
+        var changed = original
+        changed.device += 1
+        XCTAssertEqual(original.key, changed.key)
+        for field in [\FileStamp.size, \FileStamp.changed, \FileStamp.modified] {
+            changed = original
+            changed[keyPath: field] += 1
+            XCTAssertNotEqual(original.key, changed.key)
+        }
+        changed = original
+        changed.inode += 1
+        XCTAssertNotEqual(original.key, changed.key)
+        let db = try Database(url: temp.appendingPathComponent("data/index.sqlite"))
+        try db.addRoot(temp.path)
+        let id = try XCTUnwrap(db.roots().first?.id)
+        try db.discover(rootID: id, path: path.path, stamp: original)
+        let file = try XCTUnwrap(db.queued())
+        try db.commit(file, document: ParsedDocument(segments: [Segment("正文", "original")], parser: "test"))
+        changed = original
+        changed.volumeUUID = UUID().uuidString
+        XCTAssertTrue(try db.discover(rootID: id, path: path.path, stamp: changed))
+        XCTAssertTrue(try XCTUnwrap(db.record(file.id)).stale)
+        XCTAssertEqual(try db.queued()?.id, file.id)
+        changed.volumeUUID = nil
+        let fallback = changed.key
+        changed.device += 1
+        XCTAssertNotEqual(changed.key, fallback)
+    }
+
+    func testRepairOfAlreadyQueuedLegacyFilesPreservesPauseCacheAndExplicitWork() throws {
+        let dbURL = temp.appendingPathComponent("data/index.sqlite")
+        let directory = temp.appendingPathComponent("docs")
+        let names = ["cached", "empty", "changed", "uncached", "rebuild", "retry", "excluded", "inaccessible", "missingCache", "limited"]
+        var ids: [String:Int64] = [:]
+        var oldIndexedAt: TimeInterval = 0
+        var legacySQL: [String] = []
+        do {
+            let db = try Database(url: dbURL)
+            try db.addRoot(directory.path)
+            let rootID = try XCTUnwrap(db.roots().first?.id)
+            for name in names {
+                let path = directory.appendingPathComponent(name + ".txt")
+                try write(path, "正文")
+                let stamp = try FileStamp.read(path.path)
+                try XCTSkipUnless(stamp.onStartupDataVolume, "Legacy adoption is restricted to the startup data volume")
+                try db.discover(rootID: rootID, path: path.path, stamp: stamp)
+                let file = try XCTUnwrap(db.record(path: path.path))
+                ids[name] = file.id
+                if name != "uncached" {
+                    let parts = name == "empty" ? [] : [Segment("正文", "保留的命中")]
+                    try db.commit(file, document: ParsedDocument(segments: parts, parser: "test"))
+                }
+                if name == "cached" { oldIndexedAt = try XCTUnwrap(db.record(file.id)).indexedAt }
+                let fields = ":\(stamp.inode):\(stamp.size):\(stamp.modified):\(stamp.changed)"
+                let observed = "\(stamp.device)" + fields
+                let indexed = name == "rebuild" ? observed : "\(stamp.device + 1)" + fields
+                legacySQL.append("UPDATE files SET stamp='\(observed)',indexed_stamp='\(name == "uncached" ? "" : indexed)',status='queued',warning='' WHERE id=\(file.id)")
+                if name == "retry" { try db.retryFile(file.id) }
+                if name == "excluded" { try db.setExcluded(file.id, true) }
+                if name == "changed" { try write(path, "替换的新文件") }
+                if name == "inaccessible" { try FileManager.default.removeItem(at: path) }
+                if name == "missingCache" { legacySQL.append("DELETE FROM chunks WHERE file_id=\(file.id) AND ordinal>0") }
+                if name == "limited" {
+                    legacySQL.append("UPDATE files SET stamp=indexed_stamp,status='limited',warning='原提取达到预算' WHERE id=\(file.id)")
+                }
+            }
+            try db.setSetting("paused", "1")
+        }
+        try execRawSQLite(at: dbURL, statements: legacySQL + ["DELETE FROM settings WHERE key='legacyDeviceQueueRepair'"])
+        for _ in 0..<2 {
+            let db = try Database(url: dbURL)
+            func get(_ name: String) throws -> FileRecord { try XCTUnwrap(db.record(try XCTUnwrap(ids[name]))) }
+            let cached = try get("cached")
+            XCTAssertEqual(cached.status, "cached")
+            XCTAssertFalse(cached.stale)
+            XCTAssertEqual(cached.indexedAt, oldIndexedAt)
+            var options = SearchOptions()
+            options.query = "保留的命中"
+            XCTAssertTrue(try db.search(options).results.contains { $0.id == cached.id })
+            XCTAssertEqual(try get("empty").status, "partial")
+            XCTAssertEqual(db.setting("paused"), "1")
+            for name in ["changed", "uncached", "rebuild", "retry", "excluded", "inaccessible", "missingCache"] {
+                XCTAssertEqual(try get(name).status, "queued", name)
+            }
+            for name in ["rebuild", "retry", "limited"] {
+                let file = try get(name)
+                try db.discover(rootID: file.rootID, path: file.path, stamp: FileStamp.read(file.path))
+            }
+            XCTAssertEqual(try get("limited").warning, "原提取达到预算")
+            XCTAssertEqual(try get("limited").status, "limited")
+            XCTAssertEqual(try get("retry").status, "queued")
+            XCTAssertEqual(try get("rebuild").status, "queued")
+        }
+    }
+
+    func testResumeWithoutScanAdoptsLegacyQueueAndHonorsSubsequentRetry() throws {
+        let dbURL = temp.appendingPathComponent("data/index.sqlite")
+        let directory = temp.appendingPathComponent("docs")
+        let path = directory.appendingPathComponent("resume.txt")
+        try write(path, "重新解析结果")
+        let db = try Database(url: dbURL)
+        try db.addRoot(directory.path)
+        let root = try XCTUnwrap(db.roots().first)
+        let stamp = try FileStamp.read(path.path)
+        try XCTSkipUnless(stamp.onStartupDataVolume)
+        try db.discover(rootID: root.id, path: path.path, stamp: stamp)
+        let file = try XCTUnwrap(db.queued())
+        try db.commit(file, document: ParsedDocument(segments: [Segment("正文", "原有缓存")], parser: "test"))
+        let indexedAt = try XCTUnwrap(db.record(file.id)).indexedAt
+        let fields = ":\(stamp.inode):\(stamp.size):\(stamp.modified):\(stamp.changed)"
+        try execRawSQLite(at: dbURL, statements: [
+            "UPDATE files SET status='queued',stamp='19\(fields)',indexed_stamp='17\(fields)' WHERE id=\(file.id)"
+        ])
+        try db.setSetting("paused", "1")
+        let indexer = Indexer(database: db, worker: URL(fileURLWithPath: "/unused"))
+        defer { indexer.shutdown() }
+        indexer.pause(false)
+        wait { !indexer.snapshot().working && db.coverage().pending == 0 }
+        XCTAssertEqual(try db.record(file.id)?.indexedAt, indexedAt)
+        XCTAssertEqual(try db.record(file.id)?.status, "cached")
+        XCTAssertEqual(try db.segments(file.id).last?.text, "原有缓存")
+
+        indexer.pause(true)
+        XCTAssertEqual(try indexer.retryFile(file.id), .queuedWhilePaused)
+        indexer.pause(false)
+        wait { !indexer.snapshot().working && db.coverage().pending == 0 }
+        XCTAssertEqual(try db.record(file.id)?.status, "ready")
+        XCTAssertEqual(try db.segments(file.id).last?.text, "重新解析结果")
+    }
+
     func testWALConcurrentReadsAndSnapshotIsolation() throws {
         let db = try Database(url: temp.appendingPathComponent("data/index.sqlite"))
         let rootDir = temp.appendingPathComponent("docs")

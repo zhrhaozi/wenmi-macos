@@ -1,5 +1,7 @@
 #include "CPlatform.h"
 #include <sys/stat.h>
+#include <sys/attr.h>
+#include <uuid/uuid.h>
 #include <sys/resource.h>
 #include <libproc.h>
 #include <errno.h>
@@ -13,6 +15,19 @@ WMFileInfo wm_file_info(const char *path) {
     r.changed_ns = s.st_ctimespec.tv_sec * 1000000000LL + s.st_ctimespec.tv_nsec;
     r.device = s.st_dev; r.inode = s.st_ino; r.flags = s.st_flags; r.mode = s.st_mode;
     return r;
+}
+int wm_volume_uuid(const char *path, uint64_t expected_device, char uuid_text[37]) {
+    struct attrlist attrs = {
+        .bitmapcount = ATTR_BIT_MAP_COUNT,
+        .commonattr = ATTR_CMN_DEVID,
+        .volattr = ATTR_VOL_INFO | ATTR_VOL_UUID
+    };
+    struct { uint32_t length; dev_t device; uuid_t uuid; } reply = {0};
+    if (getattrlist(path, &attrs, &reply, sizeof(reply), FSOPT_NOFOLLOW) != 0 ||
+        reply.length != sizeof(reply) || (uint64_t)reply.device != expected_device ||
+        uuid_is_null(reply.uuid)) return 0;
+    uuid_unparse_lower(reply.uuid, uuid_text);
+    return 1;
 }
 int wm_inflate(const unsigned char *src, size_t src_size, unsigned char *dst, size_t dst_size) {
     z_stream z = {0}; z.next_in = (Bytef *)src; z.avail_in = (uInt)src_size; z.next_out = dst; z.avail_out = (uInt)dst_size;

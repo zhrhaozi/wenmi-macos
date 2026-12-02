@@ -209,6 +209,12 @@ public final class Indexer:@unchecked Sendable {
     private func processNext() throws -> Bool {
         guard let file=try database.queued(afterRoot:lastRoot) else {return false}
         lastRoot=file.rootID
+        // A resumed queue may run before a folder scan. Reconcile old identities
+        // while the row is still queued, before claiming it for extraction.
+        if FileStamp.legacyDevice(file.stamp) != nil, let stamp = try? stampReader(file.path) {
+            try database.discover(rootID: file.rootID, path: file.path, stamp: stamp)
+            return true
+        }
         let age=Date().timeIntervalSince1970-file.modified
         if age<3 {Thread.sleep(forTimeInterval:min(3-age,0.2));return true}
         let cancel=Cancellation()
@@ -219,7 +225,7 @@ public final class Indexer:@unchecked Sendable {
             protected{progress.error="可用磁盘不足 1 GiB，已暂停新索引；已有内容仍可搜索"};pause(true);return false
         }
         try Budget.cancelled(cancel)
-        guard try database.claimQueued(file.id, warning: file.warning) else { return true }
+        guard try database.claimQueued(file.id, warning: file.warning, expectedStamp: file.stamp) else { return true }
         let started=Date()
         do {
             let before=try stampReader(file.path)
@@ -236,7 +242,7 @@ public final class Indexer:@unchecked Sendable {
                     try database.markCloud(file.id, stamp: after)
                     return
                 }
-                guard before==after else {try database.discover(rootID:file.rootID,path:file.path,stamp:after);return}
+                guard before.key==after.key else {try database.discover(rootID:file.rootID,path:file.path,stamp:after);return}
                 try database.commit(file,document:document,cancel:cancel)
             }
             if before.size<=512*1024 && (Formats.text.contains(file.ext) || ["csv","tsv"].contains(file.ext)) {

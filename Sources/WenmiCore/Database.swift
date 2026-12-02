@@ -50,14 +50,18 @@ public final class Database: @unchecked Sendable {
             CREATE INDEX IF NOT EXISTS chunks_id_file ON chunks(id,file_id);
             CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(tokens, content='', tokenize='unicode61', detail=full);
             """, on: w)
-            let columns = Set(try run("PRAGMA table_info(files)", on: w).compactMap { $0["name"] as? String })
-            if !columns.contains("excluded") { try exec("ALTER TABLE files ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0", on: w) }
-            if !columns.contains("body_state") { try exec("ALTER TABLE files ADD COLUMN body_state TEXT NOT NULL DEFAULT 'unknown'", on: w) }
-            if !columns.contains("body_bytes") { try exec("ALTER TABLE files ADD COLUMN body_bytes INTEGER NOT NULL DEFAULT 0", on: w) }
-            if !columns.contains("timings") { try exec("ALTER TABLE files ADD COLUMN timings TEXT NOT NULL DEFAULT '{}'", on: w) }
+            try transaction(on: w) {
+                let columns = Set(try run("PRAGMA table_info(files)", on: w).compactMap { $0["name"] as? String })
+                if !columns.contains("excluded") { try exec("ALTER TABLE files ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0", on: w) }
+                if !columns.contains("body_state") { try exec("ALTER TABLE files ADD COLUMN body_state TEXT NOT NULL DEFAULT 'unknown'", on: w) }
+                if !columns.contains("body_bytes") { try exec("ALTER TABLE files ADD COLUMN body_bytes INTEGER NOT NULL DEFAULT 0", on: w) }
+                if !columns.contains("timings") { try exec("ALTER TABLE files ADD COLUMN timings TEXT NOT NULL DEFAULT '{}'", on: w) }
+                if !columns.contains("reparse_requested") { try exec("ALTER TABLE files ADD COLUMN reparse_requested INTEGER NOT NULL DEFAULT 0", on: w) }
+            }
             try exec("CREATE INDEX IF NOT EXISTS files_root_queue ON files(excluded,status,root_id,size,id)", on: w)
             try exec("CREATE INDEX IF NOT EXISTS files_coverage ON files(root_id,excluded,status,body_state,indexed_stamp)", on: w)
             try upgradeStatusesIfNeeded()
+            try repairLegacyDeviceQueue(on: w)
 
             for _ in 0..<2 {
                 var readerConn: OpaquePointer?
@@ -113,6 +117,65 @@ public final class Database: @unchecked Sendable {
                 try self.setSetting("statusUpgrade", "1.2.4", on: w)
             }
         }
+    }
+
+    // An already paused 1.2.3/1.2.4 library should regain its cached results on
+    // first open. Read file metadata only, without listing folders or running a parser.
+    private func repairLegacyDeviceQueue(on db: OpaquePointer) throws {
+        let settingKey = "legacyDeviceQueueRepair"
+        guard setting(settingKey, on: db) != "1" else { return }
+        try transaction(on: db) {
+            guard setting(settingKey, on: db) != "1" else { return }
+            let candidates = try run("""
+                SELECT files.* FROM files JOIN roots ON roots.id=files.root_id
+                WHERE roots.status='online' AND files.excluded=0 AND files.status='queued'
+                  AND files.reparse_requested=0 AND files.warning='' AND files.indexed_stamp!=''
+                  AND files.stamp GLOB '[0-9]*' AND files.stamp!=files.indexed_stamp
+                  AND substr(files.stamp,instr(files.stamp,':'))=substr(files.indexed_stamp,instr(files.indexed_stamp,':'))
+                """, on: db)
+            if !candidates.isEmpty {
+                let roots = try run("SELECT id,path FROM roots WHERE status='online'", on: db)
+                let localRoots = Set(roots.compactMap { root -> Int64? in
+                    guard let path = root["path"] as? String, !path.hasPrefix("/Volumes/"),
+                          let stamp = try? FileStamp.read(path), stamp.directory,
+                          stamp.onStartupDataVolume, !stamp.dataless else { return nil }
+                    return root["id"] as? Int64
+                })
+                for row in candidates {
+                    let old = file(row)
+                    guard localRoots.contains(old.rootID), let stamp = try? FileStamp.read(old.path) else { continue }
+                    _ = try adoptLegacyStamp(old, stamp: stamp, on: db)
+                }
+            }
+            try setSetting(settingKey, "1", on: db)
+        }
+    }
+
+    // Called under a write transaction. A legacy queue with equal observed/indexed
+    // stamps can be an explicit rebuild and must still run. A changed inode, size or
+    // either timestamp also keeps the ordinary parsing path.
+    private func adoptLegacyStamp(_ old: FileRecord, stamp: FileStamp, on db: OpaquePointer) throws -> Bool {
+        guard stamp.onStartupDataVolume, !old.path.hasPrefix("/Volumes/"),
+              !stamp.dataless, !stamp.directory, old.status != "cloud", old.status != "parsing",
+              stamp.matchesLegacy(old.stamp) else { return false }
+        let matchesIndex = stamp.matchesLegacy(old.indexedStamp)
+        let newIndex = matchesIndex ? stamp.key : old.indexedStamp
+        if matchesIndex, old.stamp != old.indexedStamp, old.status == "queued",
+           !old.excluded, old.warning.isEmpty, old.bodyState == "body" || old.bodyState == "empty" {
+            let hasBody = old.bodyState == "body"
+            // Old discovery erased the extraction outcome and warning. Do not silently
+            // promote a possibly partial or truncated cached document to "ready".
+            let status = hasBody ? "cached" : "partial"
+            let warning = hasBody ? "沿用上次提取的正文。旧版未保留完整性提示，可按需重新解析此文件。" : "上次索引未提取到正文，仅可按文件名检索。"
+            try run("""
+                UPDATE files SET stamp=?,indexed_stamp=?,status=?,warning=?
+                WHERE id=? AND reparse_requested=0
+                  AND EXISTS (SELECT 1 FROM chunks WHERE file_id=files.id AND ordinal=?)
+                """, [stamp.key, newIndex, status, warning, old.id, hasBody ? 1 : 0], on: db)
+            if sqlite3_changes(db) > 0 { return true }
+        }
+        try run("UPDATE files SET stamp=?,indexed_stamp=? WHERE id=?", [stamp.key, newIndex, old.id], on: db)
+        return true
     }
 
     private func registerSearchOrdering(on db: OpaquePointer) throws {
@@ -343,26 +406,35 @@ public final class Database: @unchecked Sendable {
         let path=Paths.canonical(path)
         return try writeSynchronized {
             let w = writer!
-            let old = try run("SELECT * FROM files WHERE path=?",[path], on: w).first
-            if let old, old["stamp"] as? String == stamp.key { return false }
+            func unchanged(_ row: [String:Any]?) -> Bool {
+                row?["stamp"] as? String == stamp.key && (row?["status"] as? String == "cloud") == stamp.dataless
+            }
+            if unchanged(try run("SELECT stamp,status FROM files WHERE path=?", [path], on: w).first) { return false }
             let status = stamp.dataless ? "cloud" : "queued"
-            try transaction(on: w) {
+            return try transaction(on: w) {
+                let old = try run("SELECT * FROM files WHERE path=?", [path], on: w).first
+                if unchanged(old) { return false }
+                if let old, FileStamp.legacyDevice(old["stamp"] as? String ?? "") != nil,
+                   try adoptLegacyStamp(file(old), stamp: stamp, on: w) { return false }
                 try run("INSERT INTO files(root_id,path,ext,stamp,status,warning,size,modified) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp,size=excluded.size,modified=excluded.modified,status=excluded.status,warning=excluded.warning,attempts=0",[rootID,path,URL(fileURLWithPath:path).pathExtension.lowercased(),stamp.key,status,stamp.dataless ? "文件未下载，仅检索文件名" : "",stamp.size,Double(stamp.modified)/1e9], on: w)
                 if old == nil, let id = try run("SELECT id FROM files WHERE path=?",[path], on: w).first?["id"] as? Int64 {
                     try insertChunks(id,[Segment("文件名",URL(fileURLWithPath:path).lastPathComponent)], on: w)
                 }
+                return true
             }
-            return true
         }
     }
     public func queued(afterRoot:Int64=0) throws -> FileRecord? {try readSynchronized { conn in
         try run("SELECT files.* FROM files JOIN roots ON roots.id=files.root_id WHERE files.status='queued' AND files.excluded=0 AND roots.status='online' ORDER BY CASE WHEN roots.id>? THEN 0 ELSE 1 END,roots.id,files.size,files.id LIMIT 1",[afterRoot], on: conn).first.map(file)
     }}
-    public func claimQueued(_ id: Int64, warning: String) throws -> Bool {
+    public func claimQueued(_ id: Int64, warning: String, expectedStamp: String? = nil) throws -> Bool {
         try writeSynchronized {
             let w = writer!
             return try transaction(on: w) {
-                try self.run("UPDATE files SET status='parsing', warning=? WHERE id=? AND status='queued'", [warning, id], on: w)
+                var args: [Any] = [warning, id]
+                if let expectedStamp { args.append(expectedStamp) }
+                let condition = expectedStamp == nil ? "" : " AND stamp=?"
+                try self.run("UPDATE files SET status='parsing', warning=? WHERE id=? AND status='queued' AND excluded=0" + condition, args, on: w)
                 return sqlite3_changes(w) > 0
             }
         }
@@ -388,23 +460,23 @@ public final class Database: @unchecked Sendable {
             let w = writer!
             return try transaction(on: w) {
                 guard let current = try self.record(id, on: w), !current.excluded else { return nil }
-                try self.run("UPDATE files SET status='queued', warning=CASE WHEN status='cloud' THEN '' ELSE warning END, attempts=0 WHERE id=?", [id], on: w)
+                try self.run("UPDATE files SET status='queued', warning=CASE WHEN status='cloud' THEN '' ELSE warning END, attempts=0,reparse_requested=1 WHERE id=?", [id], on: w)
                 return try self.record(id, on: w)
             }
         }
     }
     public func retryFailures(rootID:Int64?=nil) throws {try writeSynchronized {
-        try run("UPDATE files SET status='queued',attempts=0 WHERE excluded=0 AND status IN ('error','limited','partial')"+(rootID == nil ? "" : " AND root_id=?"),rootID.map {[$0]} ?? [], on: writer!)
+        try run("UPDATE files SET status='queued',attempts=0,reparse_requested=1 WHERE excluded=0 AND status IN ('error','limited','partial')"+(rootID == nil ? "" : " AND root_id=?"),rootID.map {[$0]} ?? [], on: writer!)
     }}
     public func rebuild(rootID:Int64?=nil) throws {try writeSynchronized {
-        try run("UPDATE files SET status='queued',attempts=0 WHERE excluded=0 AND status!='cloud'"+(rootID == nil ? "" : " AND root_id=?"),rootID.map {[$0]} ?? [], on: writer!)
+        try run("UPDATE files SET status='queued',attempts=0,reparse_requested=1 WHERE excluded=0 AND status!='cloud'"+(rootID == nil ? "" : " AND root_id=?"),rootID.map {[$0]} ?? [], on: writer!)
     }}
     public func record(path:String) throws -> FileRecord? {try readSynchronized { conn in try run("SELECT * FROM files WHERE path=?",[Paths.canonical(path)], on: conn).first.map(file) }}
     public func queueParserUpgrade() throws {try writeSynchronized {
         let w = writer!
         try transaction(on: w) {
             guard setting("parserUpgrade", on: w) != "1.1.0" else {return}
-            try run("UPDATE files SET status='queued' WHERE excluded=0 AND ((ext IN ('xlsx','xlsm','xltx','xltm') AND status='limited') OR (ext IN ('pptx','pptm','ppsx','ppsm','potx','potm') AND status='error' AND warning='幻灯片关系缺失'))", on: w)
+            try run("UPDATE files SET status='queued',reparse_requested=1 WHERE excluded=0 AND ((ext IN ('xlsx','xlsm','xltx','xltm') AND status='limited') OR (ext IN ('pptx','pptm','ppsx','ppsm','potx','potm') AND status='error' AND warning='幻灯片关系缺失'))", on: w)
             try setSetting("parserUpgrade","1.1.0", on: w)
         }
     }}
@@ -479,7 +551,7 @@ public final class Database: @unchecked Sendable {
                 let status=document.limitReason != nil ? "limited" : document.partial || bytes==0 ? "partial" : "ready"
                 var warnings=document.warnings
                 if bytes==0 && !warnings.contains(where:{$0.contains("未提取到正文")}) {warnings.append("未提取到正文；仅可按文件名检索")}
-                try run("UPDATE files SET indexed_stamp=?,status=?,warning=?,indexed_at=?,parser=?,attempts=0,body_state=?,body_bytes=?,timings=? WHERE id=?",[record.stamp,status,warnings.joined(separator:"；"),Date().timeIntervalSince1970,document.parser,bytes>0 ? "body" : "empty",bytes,json,record.id], on: w)
+                try run("UPDATE files SET indexed_stamp=?,status=?,warning=?,indexed_at=?,parser=?,attempts=0,reparse_requested=0,body_state=?,body_bytes=?,timings=? WHERE id=?",[record.stamp,status,warnings.joined(separator:"；"),Date().timeIntervalSince1970,document.parser,bytes>0 ? "body" : "empty",bytes,json,record.id], on: w)
             }
         }
     }

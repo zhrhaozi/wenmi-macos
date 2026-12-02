@@ -28,13 +28,30 @@ public struct WorkerResponse: Codable { public var document: ParsedDocument?; pu
 public struct FileStamp: Codable, Equatable, Sendable {
     public var size: Int64; public var modified: Int64; public var changed: Int64
     public var device: UInt64; public var inode: UInt64; public var dataless: Bool; public var directory: Bool
+    var volumeUUID: String? = nil
     public static func read(_ path: String) throws -> FileStamp {
         let s = wm_file_info(path)
         guard s.error == 0 else { throw WMError.message("无法访问文件（系统错误 \(s.error)）") }
         guard s.mode & 0o170000 != 0o120000 else { throw WMError.message("跳过符号链接") }
-        return FileStamp(size: s.size, modified: s.modified_ns, changed: s.changed_ns, device: s.device, inode: s.inode, dataless: s.flags & 0x40000000 != 0, directory: s.mode & 0o170000 == 0o040000)
+        var uuid = [CChar](repeating: 0, count: 37)
+        let hasUUID = wm_volume_uuid(path, s.device, &uuid) != 0
+        return FileStamp(size: s.size, modified: s.modified_ns, changed: s.changed_ns, device: s.device, inode: s.inode, dataless: s.flags & 0x40000000 != 0, directory: s.mode & 0o170000 == 0o040000, volumeUUID: hasUUID ? String(cString: uuid) : nil)
     }
-    public var key: String { "\(device):\(inode):\(size):\(modified):\(changed)" }
+    private var fileFields: String { ":\(inode):\(size):\(modified):\(changed)" }
+    public var key: String { (volumeUUID.map { "vol-" + $0 } ?? "dev-\(device)") + fileFields }
+
+    // Legacy stamps contain a transient device number and no volume UUID. Only the
+    // startup data volume is eligible for in-place adoption of such a cache.
+    private static let startupDataUUID = (try? FileStamp.read("/System/Volumes/Data"))?.volumeUUID
+    var onStartupDataVolume: Bool { volumeUUID != nil && volumeUUID == Self.startupDataUUID }
+    static func legacyDevice(_ key: String) -> UInt64? {
+        guard let separator = key.firstIndex(of: ":") else { return nil }
+        return UInt64(key[..<separator])
+    }
+    func matchesLegacy(_ key: String) -> Bool {
+        guard Self.legacyDevice(key) != nil, let separator = key.firstIndex(of: ":") else { return false }
+        return key[separator...] == fileFields
+    }
 }
 public struct RootFolder: Identifiable, Sendable, Equatable {
     public var id: Int64; public var path: String; public var status: String; public var message: String
@@ -45,6 +62,7 @@ public struct FileRecord: Identifiable, Sendable {
     public var warning: String; public var excluded: Bool = false; public var bodyState: String = "unknown"; public var size: Int64; public var modified: Double; public var indexedAt: Double
     public var name: String { URL(fileURLWithPath: path).lastPathComponent }
     public var stale: Bool { !indexedStamp.isEmpty && stamp != indexedStamp }
+    public var needsAttention: Bool { stale || (status != "ready" && status != "cached") }
 }
 public struct MatchHit: Identifiable, Hashable, Sendable {
     public let segment: Int
