@@ -188,44 +188,49 @@ struct ContentView:View {
                     }
                 }.padding(.horizontal,18).padding(.vertical,10)
                 Divider()
-                if model.renderedMarkdown {
-                    MarkdownPreview(source:String(result.segments.dropFirst().map(\.text).joined(separator:"\n\n").prefix(200000)))
-                } else {TextPreview(snapshot:snapshot,hitIndex:model.hitIndex,pageIndex:model.previewPage,navigation:model.previewNavigation).frame(maxHeight:.infinity)}
-                if !result.hits.isEmpty {
-                    Divider()
-                    VStack(alignment:.leading,spacing:0) {
-                        HStack {Text("命中片段").font(.caption.weight(.semibold));Spacer();Text("点击定位 · ⌘G 跳至下一处").font(.system(size:10)).foregroundStyle(.secondary)}.padding(.horizontal,18).padding(.vertical,9)
-                        ScrollViewReader {proxy in
-                            ScrollView {LazyVStack(alignment:.leading,spacing:2) {
-                                ForEach(Array(result.hits.enumerated()),id:\.element.id) {index,hit in
-                                    if result.segments.indices.contains(hit.segment) {
-                                        Button {model.selectHit(index)} label:{
-                                            HStack(alignment:.top,spacing:8) {
-                                                Circle().fill(HighlightPalette.pillColor(for:hit.termIndex)).frame(width:7,height:7).padding(.top,3)
-                                                Text("\(index+1)").font(.system(size:10,design:.monospaced)).foregroundStyle(.secondary).frame(width:24,alignment:.leading)
-                                                VStack(alignment:.leading,spacing:3) {
-                                                    Text(result.segments[hit.segment].location).font(.system(size:10,weight:.medium)).foregroundStyle(teal)
-                                                    Text(HighlightPalette.snippetAttributedString(text:result.segments[hit.segment].text,range:hit.range,termIndex:hit.termIndex)).font(.system(size:11)).lineLimit(1).foregroundStyle(.primary)
-                                                }
-                                                Spacer()
-                                            }
-                                            .padding(.horizontal,14).padding(.vertical,7)
-                                            .background(index==model.hitIndex ? Color.orange.opacity(0.14) : Color.clear)
-                                            .overlay(alignment:.leading) {
-                                                if index==model.hitIndex {Rectangle().fill(Color.orange).frame(width:3)}
-                                            }
-                                        }.buttonStyle(.plain).id(index)
-                                    }
-                                }
-                            }}.onChange(of:model.hitIndex) {_,new in proxy.scrollTo(new,anchor:.center)}
-                        }.id(result.id)
-                    }.frame(height:160)
+                PreviewPaneSplit(hasHits: !result.hits.isEmpty) {
+                    if model.renderedMarkdown {
+                        MarkdownPreview(source:String(result.segments.dropFirst().map(\.text).joined(separator:"\n\n").prefix(200000)))
+                    } else {
+                        TextPreview(snapshot:snapshot,hitIndex:model.hitIndex,pageIndex:model.previewPage,navigation:model.previewNavigation)
+                    }
+                } hits: {
+                    hitList(result)
                 }
             }.background(Color(nsColor:.textBackgroundColor))
         } else if model.loadingPreview {
             VStack(spacing:12) {ProgressView().controlSize(.regular);Text("正在加载预览…").font(.caption).foregroundStyle(.secondary)}.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(nsColor:.textBackgroundColor))
         } else {
             VStack(spacing:12) {Image(systemName:"doc.text").font(.system(size:46,weight:.ultraLight)).foregroundStyle(teal.opacity(0.5));Text("在这里阅读命中的内容").font(.headline);Text("选择左侧文件，预览正文并跳转到关键词位置。\n原文件保留原样，缓存仅存放在这台 Mac。").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).lineSpacing(5)}.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(nsColor:.textBackgroundColor))
+        }
+    }
+    private func hitList(_ result:SearchResult)->some View {
+        VStack(alignment:.leading,spacing:0) {
+            HStack {Text("命中片段").font(.caption.weight(.semibold));Spacer();Text("点击定位 · ⌘G 跳至下一处").font(.system(size:10)).foregroundStyle(.secondary)}.padding(.horizontal,18).padding(.vertical,9)
+            ScrollViewReader {proxy in
+                ScrollView {LazyVStack(alignment:.leading,spacing:2) {
+                    ForEach(Array(result.hits.enumerated()),id:\.element.id) {index,hit in
+                        if result.segments.indices.contains(hit.segment) {
+                            Button {model.selectHit(index)} label:{
+                                HStack(alignment:.top,spacing:8) {
+                                    Circle().fill(HighlightPalette.pillColor(for:hit.termIndex)).frame(width:7,height:7).padding(.top,3)
+                                    Text("\(index+1)").font(.system(size:10,design:.monospaced)).foregroundStyle(.secondary).frame(width:24,alignment:.leading)
+                                    VStack(alignment:.leading,spacing:3) {
+                                        Text(result.segments[hit.segment].location).font(.system(size:10,weight:.medium)).foregroundStyle(teal)
+                                        Text(HighlightPalette.snippetAttributedString(text:result.segments[hit.segment].text,range:hit.range,termIndex:hit.termIndex)).font(.system(size:11)).lineLimit(1).foregroundStyle(.primary)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.horizontal,14).padding(.vertical,7)
+                                .background(index==model.hitIndex ? Color.orange.opacity(0.14) : Color.clear)
+                                .overlay(alignment:.leading) {
+                                    if index==model.hitIndex {Rectangle().fill(Color.orange).frame(width:3)}
+                                }
+                            }.buttonStyle(.plain).id(index)
+                        }
+                    }
+                }}.onChange(of:model.hitIndex) {_,new in proxy.scrollTo(new,anchor:.center)}
+            }.id(result.id)
         }
     }
     private var settings:some View {
