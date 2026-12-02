@@ -44,12 +44,15 @@ extension ParsedDocument {
             let handle=try FileHandle(forReadingFrom:URL(fileURLWithPath:segmentFile));defer {try? handle.close()}
             var buffer=Data()
             while let data=try handle.read(upToCount:128*1024),!data.isEmpty {
+                let hasNewline=data.firstIndex(of:10) != nil
                 buffer.append(data)
-                while let newline=buffer.firstIndex(of:10) {
-                    let line=Data(buffer[..<newline]);buffer.removeSubrange(...newline)
-                    try autoreleasepool {try body(JSONDecoder().decode([Segment].self,from:line))}
+                if hasNewline {
+                    while let newline=buffer.firstIndex(of:10) {
+                        let line=Data(buffer[..<newline]);buffer.removeSubrange(...newline)
+                        try autoreleasepool {try body(JSONDecoder().decode([Segment].self,from:line))}
+                    }
                 }
-                guard buffer.count<64*1024*1024 else {throw WMError.message("解析分块协议超过字节预算")}
+                guard buffer.count<192*1024*1024 else {throw WMError.message("解析分块协议超过字节预算")}
             }
             guard buffer.isEmpty else {throw WMError.message("解析分块协议不完整")}
         } else {
@@ -57,6 +60,31 @@ extension ParsedDocument {
             for part in segments {group.append(part);bytes+=part.text.utf8.count+part.location.utf8.count;if bytes>=64*1024 {try autoreleasepool {try body(group)};group.removeAll(keepingCapacity:true);bytes=0}}
             if !group.isEmpty {try autoreleasepool {try body(group)}}
         }
+    }
+    public mutating func spool(to directory:URL) throws {
+        guard segmentFile==nil else {return}
+        let url=directory.appendingPathComponent("segments-"+UUID().uuidString+".jsonl")
+        FileManager.default.createFile(atPath:url.path,contents:nil)
+        let handle=try FileHandle(forWritingTo:url);defer {try? handle.close()}
+        var chunk:[Segment]=[],chunkBytes=0,totalBytes=0
+        let count=segments.count
+        func flush() throws {
+            guard !chunk.isEmpty else {return}
+            var data=try autoreleasepool {try JSONEncoder().encode(chunk)};data.append(10)
+            try handle.write(contentsOf:data)
+            chunk.removeAll(keepingCapacity:true);chunkBytes=0
+        }
+        for segment in segments {
+            let size=segment.text.utf8.count
+            totalBytes+=segment.text.trimmingCharacters(in:.whitespacesAndNewlines).utf8.count
+            chunk.append(segment);chunkBytes+=size+segment.location.utf8.count
+            if chunkBytes>=64*1024 {try flush()}
+        }
+        try flush()
+        segmentFile=url.path
+        bodyBytes=bodyBytes ?? totalBytes
+        segmentCount=segmentCount ?? count
+        segments=[]
     }
     public func materialized() throws -> ParsedDocument {
         guard segmentFile != nil else {return self}

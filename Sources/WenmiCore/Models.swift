@@ -47,15 +47,51 @@ public struct FileRecord: Identifiable, Sendable {
     public var stale: Bool { !indexedStamp.isEmpty && stamp != indexedStamp }
 }
 public struct MatchHit: Identifiable, Hashable, Sendable {
-    public var segment: Int; public var range: NSRange
+    public let segment: Int
+    public let range: NSRange
+    public var termIndex: Int
     public var id: String { "\(segment):\(range.location):\(range.length)" }
+    public init(segment: Int, range: NSRange, termIndex: Int = 0) {
+        self.segment = segment
+        self.range = range
+        self.termIndex = termIndex
+    }
+    public static func == (lhs: MatchHit, rhs: MatchHit) -> Bool {
+        lhs.segment == rhs.segment && lhs.range == rhs.range
+    }
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(segment)
+        hasher.combine(range.location)
+        hasher.combine(range.length)
+    }
 }
 public struct SearchResult: Identifiable, Sendable {
     // A search result is one immutable content-and-hit snapshot, including reparses
     // of an unchanged source file. File id/stamp alone cannot identify this snapshot.
     public let revision = UUID()
-    public let file: FileRecord; public let segments: [Segment]; public let hits: [MatchHit]
+    public let file: FileRecord
+    public let segments: [Segment]
+    public let hits: [MatchHit]
+    public let isSummaryOnly: Bool
+    public let hitCount: Int
+    public let terms: [String]
     public var id: Int64 { file.id }
+    public init(file: FileRecord, segments: [Segment], hits: [MatchHit], terms: [String] = []) {
+        self.file = file
+        self.segments = segments
+        self.hits = hits
+        self.isSummaryOnly = false
+        self.hitCount = hits.count
+        self.terms = terms
+    }
+    public init(summaryFile: FileRecord, hitCount: Int, terms: [String] = []) {
+        self.file = summaryFile
+        self.segments = []
+        self.hits = []
+        self.isSummaryOnly = true
+        self.hitCount = hitCount
+        self.terms = terms
+    }
     public var snippet: String {
         guard let h = hits.first(where:{$0.segment > 0}) ?? hits.first, h.segment < segments.count else { return file.warning.isEmpty ? file.path : file.warning }
         let t = segments[h.segment].text as NSString
@@ -65,7 +101,7 @@ public struct SearchResult: Identifiable, Sendable {
 }
 public struct SearchOptions: Sendable {
     public var query: String = ""; public var allTerms = true; public var rootID: Int64?; public var category = "全部类型"
-    public var filename = ""; public var onlyIssues = false; public var onlyExcluded = false; public var limit = 200; public var offset = 0; public var sort = SearchSort()
+    public var filename = ""; public var onlyIssues = false; public var issueKind: String = "all"; public var onlyExcluded = false; public var limit = 200; public var offset = 0; public var sort = SearchSort()
     public init() {}
 }
 public struct SearchPage: Sendable { public var results: [SearchResult]; public var hasMore: Bool; public var checked: Int; public var cancelled: Bool; public var nextOffset: Int }

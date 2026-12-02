@@ -49,5 +49,5 @@ public struct PreviewSnapshot:Sendable {
     }
 }
 extension SearchResult {
-    public var estimatedMemoryBytes:Int {segments.reduce(0){$0+96+$1.location.utf8.count+$1.text.utf8.count}}
+    public var estimatedMemoryBytes:Int {256+segments.reduce(0){$0+96+$1.location.utf8.count+$1.text.utf8.count}}
 }

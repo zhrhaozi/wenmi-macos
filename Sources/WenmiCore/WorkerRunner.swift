@@ -30,7 +30,10 @@ public enum WorkerRunner {
             }
             if ended.wait(timeout:.now()+0.05) == .success {break}
         }
-        guard p.terminationStatus==0,let data=try? Data(contentsOf:output),data.count<=96*1024*1024 else {throw WMError.message("独立解析器异常退出（\(p.terminationStatus)），文件已隔离")}
+        guard p.terminationStatus==0 else {throw WMError.message("独立解析器异常退出（\(p.terminationStatus)），文件已隔离")}
+        guard let fileSize=(try? output.resourceValues(forKeys:[.fileSizeKey]))?.fileSize else {throw WMError.message("独立解析器未输出有效结果，文件已隔离")}
+        guard fileSize<=96*1024*1024 else {throw WMError.message("独立解析器输出超过协议预算（96 MiB），文件已隔离")}
+        let data=try Data(contentsOf:output)
         let response=try JSONDecoder().decode(WorkerResponse.self,from:data)
         try Budget.cancelled(cancel)
         if var document=response.document {

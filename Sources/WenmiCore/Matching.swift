@@ -53,7 +53,7 @@ public enum MatchEngine {
                     let r = ns.range(of: term, options: [.caseInsensitive,.widthInsensitive], range: NSRange(location:from, length:ns.length-from),locale:Locale(identifier:"en_US_POSIX"))
                     if r.location == NSNotFound { break }
                     guard r.length > 0 else { break }
-                    if hits.count < displayHitLimit { hits.insert(MatchHit(segment:index, range:r)) }
+                    if hits.count < displayHitLimit { hits.insert(MatchHit(segment:index, range:r, termIndex: ti)) }
                     found.insert(ti); from = r.location + 1 // Include overlapping matches; equal ranges deduplicate.
                     if hits.count >= displayHitLimit { break } // Bounded navigation; all terms are still checked.
                 }

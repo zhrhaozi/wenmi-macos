@@ -47,6 +47,7 @@ public enum DocumentParser {
         guard result.segments.reduce(0,{$0+$1.text.utf8.count})<=Budget.textBytes else {throw WMError.message("正文文字字节预算（24 MiB）")}
         guard result.segments.count<=Budget.segments else {throw WMError.message("非空正文段数预算（200000 段）")}
         if result.segmentFile == nil && result.segments.allSatisfy({$0.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}) {result.partial=true;result.warnings.append("未提取到正文；文件可能为空或只含图像 / 嵌入对象")}
+        if let spoolDirectory, result.segmentFile == nil, !result.segments.isEmpty {try result.spool(to:spoolDirectory)}
         return result
     }
     static func decodeText(_ data:Data) throws -> String {

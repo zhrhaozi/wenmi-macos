@@ -1,10 +1,10 @@
-# 文觅 1.2.3
+# 文觅 1.2.4
 
 Apple Silicon 原生本地文档全文搜索应用。提供关键词检索、正文缓存预览、命中高亮 / 跳转、多目录索引、暂停续建和增量更新。内容与索引均留在本机，无账号、激活码或预览次数限制。
 
 **这是一版可运行的应用，不代表全部规划功能已完成。** 首版已验证 37 个文件样本、36 种扩展名。`.wps .wpt .et .ett .dps .dpt` 保留识别入口，但尚无真实金山 WPS 格式样本验收；不能据此宣称全格式兼容。符合结构检查条件的旧 Word 使用系统轻量提取；其他旧 Word / PowerPoint 依赖本机独立安装的 LibreOffice。版本变化与验收边界见 [CHANGELOG.md](CHANGELOG.md)。
 
-当前源码为 1.2.3（build 7），索引状态与按钮逻辑调整详见 CHANGELOG。此前 1.2.2 的安装包、源码 ZIP 与校验文件已完成 GitHub 私人归档。仓库不包含个人索引、真实文档、原始诊断记录或凭据；第三方声明与许可证原样保留。`SOURCE_SHA256SUMS.txt` 记录源码文件的 SHA-256（不包含其自身及 Git 元数据）。
+当前源码为 1.2.4（build 8），第一阶段数据库并发、按需预览、状态降噪、多关键词高亮与隔离测试护栏详见 CHANGELOG。此前 1.2.2 的安装包、源码 ZIP 与校验文件已完成 GitHub 私人归档。仓库不包含个人索引、真实文档、原始诊断记录或凭据；第三方声明与许可证原样保留。`SOURCE_SHA256SUMS.txt` 记录源码文件的 SHA-256（不包含其自身及 Git 元数据）。
 
 ## 运行
 
@@ -14,64 +14,69 @@ Apple Silicon 原生本地文档全文搜索应用。提供关键词检索、正
 - 中文、英文和数字支持词内子串；大小写、全半角及规范等价字符统一匹配。
 - 搜索结果包含文件名命中；正文摘要优先显示正文命中。
 - 多词全部匹配以同一文件为范围，连续短语不会跨单元格、页或节点拼接。
-- 每文件最多提供首批 10,000 处导航，达到上限显示 `10000+`；查询每次最多 16 个词、每词 256 个 Unicode 标量。
-- 每批搜索最多 100 个文件，候选扫描和正文缓存有内存预算；累计 300 个结果或预计 32 MiB 后提示缩小筛选范围。正文按段浏览，下一段可继续阅读所有缓存；命中自动定位到对应段。
+- 预览多词命中按关键词序号采用避开橙色系的 6 色自适应底色区分，当前激活命中固定为高对比焦点橙色背景加粗下划线（多词重叠时焦点橙色优先），联动工具栏词元色卡与底部命中片段；每文件最多提供首批 10,000 处导航，达到上限显示 `10000+`；查询每次最多 16 个词、每词 256 个 Unicode 标量。
+- 每批搜索最多返回 100 个轻量摘要结果（支持继续加载更多，不再于 300 条或 32 MiB 截断列表），仅对当前选中文档按需加载正文与命中预览并缓存最近 5 份结果；正文按段浏览，下一段可继续阅读所有缓存；命中自动定位到对应段。右侧预览区支持自由调宽，结果列表五列宽度可自动持久化。
 - Markdown 排版模式用于阅读，原文模式负责精确高亮；XMind 用节点路径显示结构化文字。
-- 文件处理统计覆盖全部已添加目录，包含失败、受限和云端等已处理状态；有正文数量单独统计，空正文不计入。等待目录核对、扫描、维护和缓存核验不显示误导性的 100%；队列清空显示“已处理完”，不代表全部正文提取成功。
-- 自动更新状态单独显示；有未完成文件时可“继续索引”，没有文件任务时可“恢复自动更新”。暂停安全取消当前任务并保留旧缓存。暂停时刷新显示“安排刷新”，仅排队并明确提示恢复后执行，不自动解除暂停。刷新可选单个或全部目录，设置中的重试与全量重建单独操作。
+- 文件处理统计覆盖全部已添加目录，包含失败、受限（已截断）和云端等已处理状态；有正文数量单独统计，空正文不计入。已有非空正文且仅含通用兼容提示的记录归位为正常（预览头部以次要灰色说明），「需要关注」及二级问题筛选聚焦解析失败、超预算截断、缺字/缺公式缓存/扫描页与云端未下载四类真实异常；单文件支持右键“重新解析此文件”（云端未下载文件不主动触发下载，暂停态下仅排队不自动恢复）。等待目录核对、扫描、维护和缓存核验不显示误导性的 100%；队列清空显示“已处理完”，不代表全部正文提取成功。
+- 自动更新状态单独显示；有未完成文件时可“继续索引”，没有文件任务时可“恢复自动更新”。暂停安全取消当前任务并保留旧缓存。暂停时刷新显示“安排刷新”，仅排队并明确提示恢复后执行，不自动解除暂停。刷新可选单个或全部目录，设置中的重试与全量重建单独操作；设置页仅在排除规则实际变化时触发刷新扫描。
 - 排除规则支持名称、相对路径、绝对路径；已存在的排除记录保留在“已排除”中，不删除原文或缓存。
 - 关闭窗口后应用仍可索引；点击程序坞图标、重新打开应用或选择“显示主窗口”（⌘1）可恢复主窗口，保留本次运行的搜索条件和预览。⌘Q 退出，下次启动会核对清单并续建。
 
-默认数据目录：`~/Library/Application Support/Wenmi/`。仅包含本应用的数据库与设置，不复用或更改 AnyTXT 数据。源码和索引不随卸载应用自动删除。
+默认数据目录：`~/Library/Application Support/Wenmi/`。仅包含本应用的数据库与设置，不复用或更改 AnyTXT 数据。源码和索引不随卸载应用自动删除。隔离测试构建（`WENMI_ISOLATED_TEST_BUILD=1`，`scripts/build.sh` 默认开启）必须显式通过 `WENMI_DATA_DIR`（`文觅.app`）或 `--data`（`wenmi-cli`）指定独立目录，且禁止指向或解析到正式目录 `~/Library/Application Support/Wenmi`。
 
 ## 构建
 
 需要完整 Xcode、Apple Silicon Rust 工具链。部署目标 macOS 14；实际运行验证环境为本机 macOS 27.2。更早系统尚未实机验证。
 
 ```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test -Xswiftc -DWENMI_ISOLATED_TEST_BUILD
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ./scripts/build.sh
 ```
 
-脚本从 `Cargo.lock` 构建并打包 ARM64 表格解析器，用 macOS 系统 SQLite / zlib / PDFKit，不依赖 Python、Homebrew 或 Rosetta 执行检索。构建脚本不修改全局 Xcode 选择。可通过 `WENMI_OUTPUT_DIR`、`WENMI_BUILD_DIR`、`CARGO_TARGET_DIR` 指定产物和构建目录。Rust 依赖首次构建需要下载；应用运行时无需下载它们。
+脚本从 `Cargo.lock` 构建并打包 ARM64 表格解析器，用 macOS 系统 SQLite / zlib / PDFKit，不依赖 Python、Homebrew 或 Rosetta 执行检索。构建脚本不修改全局 Xcode 选择。可通过 `WENMI_OUTPUT_DIR`、`WENMI_BUILD_DIR`、`CARGO_TARGET_DIR` 指定产物和构建目录；`WENMI_ISOLATED_TEST_BUILD` 默认为 `1`（生成带启动数据目录护栏的隔离测试包），设置 `WENMI_ISOLATED_TEST_BUILD=0` 可构建非隔离标准版。Rust 依赖首次构建需要下载；应用运行时无需下载它们。
 
 签名使用本机 ad-hoc 签名，没有 Developer ID 公证。本机可直接运行；面向其他用户分发前应完成正式签名、公证与更多系统验证。
 
 ## 结构
 
-- `WenmiApp`：SwiftUI 窗口、NSTextView 精确高亮、离线 Markdown 排版。
-- `WenmiCore/Matching.swift`：统一 substring 匹配、Unicode 范围、命中去重和上限。
-- `Database.swift`：SQLite WAL 事务、LZFSE 正文块、FTS5 无内容索引。
-- `Indexer.swift`：清单扫描、持久化任务状态、FSEvents、暂停恢复、单任务调度。
-- `StreamingWorkbook.swift` / `SegmentOutput.swift`：逐表 SAX 读取、共享字符串磁盘存储、分块传输与事务入库。
+- `WenmiApp`：SwiftUI 窗口、NSTextView 双遍多色精确高亮（`HighlightPalette`）、按需预览加载与缓存、离线 Markdown 排版。
+- `WenmiCore/Matching.swift`：统一 substring 匹配、关键词序号（`termIndex`）、Unicode 范围、命中去重和上限。
+- `WenmiCore/DataDirGuardrail.swift`：隔离测试构建数据目录启动前校验（覆盖 `文觅.app` 与 `wenmi-cli`，拦截未指定及含符号链接指向正式目录的路径）。
+- `Database.swift`：SQLite WAL 单写连接与 2 连接只读池、覆盖索引、游标流式读块、LZFSE 正文块、FTS5 无内容索引、`searchSummaries` 与 `loadPreview`。
+- `Indexer.swift`：清单扫描、增量排除/包缓存、持久化任务状态、FSEvents、暂停恢复、安全单文件重试与单任务调度。
+- `StreamingWorkbook.swift` / `SegmentOutput.swift`：逐表 SAX 读取、共享字符串磁盘存储、JSONL 分块暂存与事务入库。
 - `LegacyWordGate.swift`：检查旧 Word 的 CFB / FIB，仅在没有附属正文和嵌入流时启用系统轻量路径。
 - `Archive.swift` / `Parser.swift`：有界 ZIP / XML 与常见文档格式解析，CRC / DTD / 展开大小检查。
 - `WenmiWorker`：文档解析进程，单任务超时 / 进程树内存监测、云文件禁止隐式物化策略。
-- `SheetParser`：Calamine 0.31.0，读取 xls / xlsb 等文件的保存值，不重算公式。
+- `SheetParser`：Calamine 0.31.0，读取 xls / xlsb 等文件的保存值与公式，值与公式分支共用 24 MiB / 200,000 段预算并输出 `limitReason`。
 - `Compatibility.swift`：旧 Word / PowerPoint 的独立 LibreOffice 临时副本与临时配置，禁用宏；隔离 IP 网络及 `/Users`、`/Volumes` 文档数据读取。
-- `wenmi-cli`：验收和诊断工具，必须显式指定数据目录，避免默认操作应用索引。
+- `wenmi-cli`：验收和诊断工具，必须显式指定 `--data` 数据目录，隔离测试构建下同样校验非正式目录护栏。
 
 检索使用 Unicode 标量的十六进制词元串保留位置。候选 FTS 查询按文件交并集，最终由 MatchEngine 检查原文。数据库使用**普通 contentless FTS5**：更新时从压缩缓存重建旧词元并发送 FTS `delete` 命令，再写入新版本；不是 contentless-delete。元数据、缓存和索引位于同一数据库事务。正文约按 64 KiB 逻辑组压缩，单段可能大于分组目标。
 
 FSEvents 的脏标记先持久化，然后核对受影响目录、更新任务；文件事件浅层核对同层目录，目录事件核对对应子树。启动时总会补扫所选目录的元数据，避免把事件游标视为绝对可靠；尚未实现精确游标回放和基于文件身份免解析的改名优化。默认每日补漏核对，间隔可改。小于等于 512 KiB 的文本 / Markdown / CSV / TSV 在有界后台任务中直接处理，其他文件用独立进程。
 
-资源预算：原文件不超过 512 MiB，ZIP 条目不超过 20,000。普通树形 XML 单条展开不超过 96 MiB；表格流式 XML 单条不超过 384 MiB，实际读取条目累计不超过 512 MiB，压缩比不超过 2000 倍。正文不超过 24 MiB / 200,000 非空段；解析进程树采样预算 768 MiB / 120 秒。表格达到正文预算时保存已提取部分并标为受限；其他明确的字节、节点、时间、内存限制分别显示，不与损坏混写。预算是应用监控，不是系统级硬内存或硬 CPU 限额。安静 / 均衡 / 快速均为单任务，通过工作间隔调节负载；低电量时增加让出间隔，高温时暂缓。
+资源预算：原文件不超过 512 MiB，ZIP 条目不超过 20,000。普通树形 XML 单条展开不超过 96 MiB；表格流式 XML 单条不超过 384 MiB，实际读取条目累计不超过 512 MiB，压缩比不超过 2000 倍。正文不超过 24 MiB / 200,000 非空段；解析进程树采样预算 768 MiB / 120 秒。表格达到正文预算时保存已提取部分并标为受限（“已截断”），已提取内容仍可正常搜索与预览；其他明确的字节、节点、时间、内存限制分别显示，不与损坏混写。预算是应用监控，不是系统级硬内存或硬 CPU 限额。安静 / 均衡 / 快速均为单任务，通过工作间隔调节负载；低电量时增加让出间隔，高温时暂缓。
 
 ## 可复现验证
 
 ```sh
-"/Applications/文觅.app/Contents/MacOS/wenmi-cli" index /path/to/test-documents --data /path/to/test-index
-"/Applications/文觅.app/Contents/MacOS/wenmi-cli" search '中文 1234' --data /path/to/test-index
-"/Applications/文觅.app/Contents/MacOS/wenmi-cli" parse /path/to/file.xlsx
+WENMI_DATA_DIR=/path/to/test-index WENMI_NO_STARTUP_ALERT=1 "/path/to/文觅.app/Contents/MacOS/Wenmi"
+"/path/to/文觅.app/Contents/MacOS/wenmi-cli" index /path/to/test-documents --data /path/to/test-index
+"/path/to/文觅.app/Contents/MacOS/wenmi-cli" search '中文 1234' --data /path/to/test-index
+"/path/to/文觅.app/Contents/MacOS/wenmi-cli" inspect --data /path/to/test-index
+"/path/to/文觅.app/Contents/MacOS/wenmi-cli" parse /path/to/file.xlsx
 ```
 
-本版 48 项自动化测试通过，包括 8 项索引界面状态回归和暂停后安排刷新、明确恢复才执行的生命周期测试；1.1.0 已验证的 407 份真实文档与 3,028 份混合负载为历史证据，本版未重复整轮解析测试。`Tests/WenmiCoreTests` 覆盖 Unicode、结构边界、内容版本回滚、FTS 更新删除、容量不足、取消、频繁词上限、CSV、多实体 XML 拒绝及 emoji 片段编码。`scripts/` 包含测试样本生成、格式验证、增量事件、强制中断恢复和资源测试程序。样本生成工具的 Python 库仅用于开发验收，不是应用运行依赖。
+本版 83 项自动化测试通过（原有 48 项全部通过，新增 35 项第一阶段回归测试覆盖 WAL 读写并发、20 万段大表按需预览与竞态保护、兼容状态归位与二级问题筛选、旧表格共享预算截断搜索预览、云端占位与暂停态安全重试、多关键词焦点橙色高亮优先及隔离数据目录护栏）；1.1.0 已验证的 407 份真实文档与 3,028 份混合负载为历史证据。`Tests/WenmiCoreTests` 与 `Tests/WenmiAppTests` 覆盖上述核心、并发与界面行为。`scripts/` 包含测试样本生成、格式验证、增量事件、强制中断恢复和资源测试程序。样本生成工具的 Python 库仅用于开发验收，不是应用运行依赖。
 
 未完成项保持公开：WPS 六种专有扩展名的真实验证、复杂 Office 图形 / 排版、旧表格完整隐藏状态与复杂数值格式、XMind 可折叠树控件、云提供方真实占位文件实测、更长时和更多工作负载的资源测试、AnyTXT 受支持导出接口迁移、OCR、自动更新与公证分发。
 
 本应用缓存原文文字，当前未额外加密；数据库使用仅当前用户读写的文件权限。源目录权限撤销时检索隐藏对应缓存；目录离线时保留缓存供离线使用。清理索引可在界面移除目录，原文件保持不变。
 
 ## 升级与回退
+
+1.2.4 在 WAL 模式下执行一次性幂等 SQL 状态迁移（`statusUpgrade = "1.2.4"`），将存量已提取非空正文且仅含通用兼容提示的 `Calamine` / `系统 Word` / `LibreOffice` 记录归位为 `ready`（保留原提示说明），无需重解析文档或重建索引；真实缺失内容、截断与失败记录保持原有异常状态。
 
 1.1.0 为旧索引增加覆盖、排除和阶段耗时字段，原有正文块与全文词元保留。首次启动会一次性安排此前受限的 OOXML 表格及特定 PPTX 关系错误重试，已暂停的索引保持暂停。未完成的旧缓存覆盖核验在后台逐批进行。
 
@@ -88,3 +93,7 @@ FSEvents 的脏标记先持久化，然后核对受影响目录、更新任务�
 ## 1.2.2 预览阅读位置
 
 后台索引更新触发搜索刷新时，相同文档与命中内容不会重写预览，也不会再次定位当前命中。手动滚动位置、选中文字和手动选择的预览段落保持；真实内容更新仍使用新的不可变快照，正文变短时安全限制位置。切换文件或关键词、点击命中、上一处 / 下一处、手动翻段会按用户操作定位。再次点击当前命中也可从手动阅读位置返回该处。
+
+## 1.2.4 第一阶段优化
+
+分离 WAL 单写连接与只读连接池，以轻量摘要分页与按需 LRU-5 预览（含 `indexedAt` 失效与异步切换防串台）替代预先加载大块正文，解除预览最大宽度并持久化列表列宽；完成「需要关注」降噪与二级问题筛选、旧表格共享预算截断仍可搜可预览、云端占位与暂停态安全重试、多关键词自适应分色与焦点橙色优先高亮，以及隔离测试构建防误触正式库护栏。

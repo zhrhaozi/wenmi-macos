@@ -43,7 +43,41 @@ private struct MainWindowContent:View {
 @main struct WenmiApp:App {
     static let mainWindowID="wenmi-main-window"
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    @StateObject private var model=AppModel()
+    @StateObject private var model:AppModel
+
+    init() {
+        do {
+            let initial=try AppModel.makeValidated()
+            _model=StateObject(wrappedValue:initial)
+        } catch {
+            Self.failStartup(error)
+        }
+    }
+
+    private static func shouldShowStartupAlert()->Bool {
+        let env=ProcessInfo.processInfo.environment
+        if env["WENMI_NO_STARTUP_ALERT"]=="1" {return false}
+        if env["XPC_SERVICE_NAME"]?.hasPrefix("application.")==true {return true}
+        return CommandLine.arguments.contains {$0.hasPrefix("-psn_")}
+    }
+
+    private static func failStartup(_ error:Error)->Never {
+        let msg=error.localizedDescription
+        fputs(msg+"\n",stderr)
+        if shouldShowStartupAlert() {
+            let app=NSApplication.shared
+            app.setActivationPolicy(.regular)
+            app.activate(ignoringOtherApps:true)
+            let alert=NSAlert()
+            alert.alertStyle = .critical
+            alert.messageText="无法启动文觅"
+            alert.informativeText=msg
+            alert.addButton(withTitle:"退出")
+            alert.runModal()
+        }
+        Foundation.exit(1)
+    }
+
     var body:some Scene {
         Window("文觅",id:Self.mainWindowID) {MainWindowContent(delegate:delegate).environmentObject(model)}
         .defaultSize(width:1380,height:880)

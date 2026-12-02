@@ -36,7 +36,7 @@ struct PreviewNavigation:Equatable {
             // Search creates a fresh UUID even when the preview's content has
             // not changed. Compare actual text/hits; keep UUID snapshots for
             // pagination safety when a file really is reparsed.
-            let contentChanged=first || fileChanged || previous?.result.segments != result.segments || previous?.result.hits != result.hits
+            let contentChanged=first || fileChanged || previous?.result.segments != result.segments || previous?.result.hits != result.hits || previous?.result.terms != result.terms || previous?.result.hits.map(\.termIndex) != result.hits.map(\.termIndex)
             defer {previous=snapshot;previousPage=pageIndex;previousHit=hitIndex;previousNavigation=navigation}
             let rebuild=contentChanged || pageChanged || hitChanged
             guard rebuild || navigate else {return}
@@ -96,10 +96,20 @@ struct PreviewNavigation:Equatable {
                 body.append(NSAttributedString(string:segment.location+(slice.length<source.length ? " · 节选" : "")+"\n",attributes:[.font:NSFont.systemFont(ofSize:11,weight:.semibold),.foregroundColor:NSColor.secondaryLabelColor,.paragraphStyle:style]))
                 let offset=body.length
                 body.append(NSAttributedString(string:source.substring(with:slice),attributes:[.font:NSFont.systemFont(ofSize:14),.foregroundColor:NSColor.labelColor,.paragraphStyle:style]))
-                for (index,hit) in result.hits.enumerated() where hit.segment==i && PreviewRange.isValid(hit.range,length:source.length) && hit.range.location>=slice.location && NSMaxRange(hit.range)<=NSMaxRange(slice) {
+                let validHits=result.hits.enumerated().filter {_,hit in
+                    hit.segment==i
+                        && PreviewRange.isValid(hit.range,length:source.length)
+                        && hit.range.location>=slice.location
+                        && NSMaxRange(hit.range)<=NSMaxRange(slice)
+                }
+                for (index,hit) in validHits where index != hitIndex {
                     let range=NSRange(location:offset+hit.range.location-slice.location,length:hit.range.length)
-                    body.addAttributes([.backgroundColor:NSColor.systemYellow.withAlphaComponent(0.4),.foregroundColor:NSColor.labelColor],range:range)
-                    if index==hitIndex {selectedRange=range}
+                    body.addAttributes(HighlightPalette.attributes(for:hit.termIndex,isActive:false),range:range)
+                }
+                for (index,hit) in validHits where index==hitIndex {
+                    let range=NSRange(location:offset+hit.range.location-slice.location,length:hit.range.length)
+                    body.addAttributes(HighlightPalette.attributes(for:hit.termIndex,isActive:true),range:range)
+                    selectedRange=range
                 }
                 body.append(NSAttributedString(string:"\n\n"))
             }

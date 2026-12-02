@@ -15,7 +15,7 @@ enum Compatibility {
                 let out=try FileHandle(forWritingTo:output),err=try FileHandle(forWritingTo:log);defer {try? out.close();try? err.close()}
                 let p=Process();p.executableURL=sibling;p.arguments=[url.path,formulas ? "formulas" : "values"];p.standardOutput=out;p.standardError=err
                 try p.run();p.waitUntilExit()
-                if p.terminationStatus==0 {return try JSONDecoder().decode(ParsedDocument.self,from:Data(contentsOf:output))}
+                if p.terminationStatus==0 {return try autoreleasepool {try JSONDecoder().decode(ParsedDocument.self,from:Data(contentsOf:output))}}
                 throw WMError.message("表格格式未识别 / 加密或损坏："+(String(data:(try? Data(contentsOf:log)) ?? Data(),encoding:.utf8) ?? "解析失败").prefix(350))
             }
             throw WMError.message("缺少表格兼容解析器；未通过转换软件重算公式")
@@ -36,7 +36,7 @@ enum Compatibility {
         // The system converter avoids starting an office suite for ordinary legacy Word files.
         // It reads only a temporary copy, cannot access the network, and is killed with the owned worker.
         if ["doc","dot"].contains(ext),let expected=LegacyWordGate.mainStoryLength(input),let text=try? systemWord(input,temp:temp),text.utf16.count>=expected-1,!text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
-            var result=ParsedDocument(segments:[Segment("旧版 Word 正文",text)],parser:"系统 Word 轻量提取",warnings:["只读临时副本；仅对结构核验无附属正文的旧 Word 启用轻量提取；复杂排版仍请核对原文"],partial:true)
+            var result=ParsedDocument(segments:[Segment("旧版 Word 正文",text)],parser:"系统 Word 轻量提取",warnings:["只读临时副本；仅对结构核验无附属正文的旧 Word 启用轻量提取；复杂排版仍请核对原文"],partial:false)
             result.timings=["prepare_seconds":prepared.timeIntervalSince(totalStart),"system_word_seconds":Date().timeIntervalSince(prepared)]
             return result
         }
@@ -65,7 +65,6 @@ enum Compatibility {
         result.parser="LibreOffice 独立兼容进程 → "+result.parser
         result.warnings.append("由只读临时副本转换；复杂对象 / 旧格式结构可能缺失，请核对原文")
         result.timings=["prepare_seconds":prepared.timeIntervalSince(totalStart),"conversion_seconds":conversionEnd.timeIntervalSince(conversionStart),"converted_parse_seconds":Date().timeIntervalSince(conversionEnd)]
-        result.partial=true // A successful conversion is not proof of faithful full coverage.
         return result
     }
     static func systemWord(_ input:URL,temp:URL) throws -> String {
