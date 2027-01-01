@@ -30,8 +30,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleDisplayName</key><string>文觅</string>
 <key>CFBundleExecutable</key><string>Wenmi</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.2.6</string>
-<key>CFBundleVersion</key><string>10</string>
+<key>CFBundleShortVersionString</key><string>1.3.0</string>
+<key>CFBundleVersion</key><string>11</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -43,6 +43,10 @@ swift "$SOURCE_DIR/scripts/draw_icon.swift" "$BUILD_DIR/AppIcon.iconset"
 iconutil -c icns "$BUILD_DIR/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
 cp "$SOURCE_DIR/THIRD_PARTY_NOTICES.txt" "$APP/Contents/Resources/"
 cp "$SOURCE_DIR/THIRD_PARTY_LICENSES.txt" "$APP/Contents/Resources/"
+if [ -d "$SOURCE_DIR/Resources/SemanticModel" ]; then
+    rm -rf "$APP/Contents/Resources/SemanticModel"
+    cp -R "$SOURCE_DIR/Resources/SemanticModel" "$APP/Contents/Resources/SemanticModel"
+fi
 for BIN in "$APP/Contents/MacOS/"*; do codesign --force --sign - "$BIN"; done
 codesign --force --sign - "$APP"
 codesign --verify --deep --strict "$APP"

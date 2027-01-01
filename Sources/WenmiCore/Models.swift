@@ -118,7 +118,7 @@ public struct SearchResult: Identifiable, Sendable {
     }
 }
 public struct SearchOptions: Sendable {
-    public var query: String = ""; public var allTerms = true; public var rootID: Int64?; public var category = "全部类型"
+    public var query: String = ""; public var allTerms = true; public var semanticHybrid = false; public var rootID: Int64?; public var category = "全部类型"
     public var filename = ""; public var onlyIssues = false; public var issueKind: String = "all"; public var onlyExcluded = false; public var limit = 200; public var offset = 0; public var sort = SearchSort()
     public init() {}
 }

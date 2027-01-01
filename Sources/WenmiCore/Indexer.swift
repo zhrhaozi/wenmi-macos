@@ -192,6 +192,13 @@ public final class Indexer:@unchecked Sendable {
                     // Migrate legacy coverage incrementally without loading the old corpus into memory.
                     let count=try autoreleasepool{try database.backfillCoverage(limit:20)}
                     if count>0 {externalPendingSince = nil; protected{progress.phase="核验旧索引正文覆盖";progress.generation+=1};continue}
+                    if SemanticEmbedder.shared.isAvailable {
+                        let vecCancel=Cancellation()
+                        protected{active=vecCancel;if progress.paused || stopped {vecCancel.cancel()}}
+                        let vecCount=try autoreleasepool{try database.backfillVectors(limit:4, cancel:vecCancel)}
+                        protected{active=nil}
+                        if vecCount>0 {externalPendingSince = nil; protected{progress.phase="构建本地语义向量";progress.generation+=1};continue}
+                    }
                     if !protected({stopped || progress.paused}), try database.hasActivePendingWork() {
                         let now = Date()
                         if externalPendingSince == nil { externalPendingSince = now }

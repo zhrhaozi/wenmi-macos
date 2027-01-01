@@ -3,19 +3,20 @@ import AppKit
 import WenmiCore
 
 @MainActor final class AppModel:ObservableObject {
-    @Published var query="";@Published var filename="";@Published var category="全部类型";@Published var allTerms=true;@Published var rootID:Int64?;@Published var onlyIssues=false;@Published var issueKind="all";@Published var sort=SearchSort()
+    @Published var query="";@Published var filename="";@Published var category="全部类型";@Published var allTerms=true;@Published var semanticHybrid=false;@Published var rootID:Int64?;@Published var onlyIssues=false;@Published var issueKind="all";@Published var sort=SearchSort()
+    @Published var vectorStatus:(vectorized:Int,eligible:Int)=(0,0)
     @Published var roots:[RootFolder]=[];@Published var results:[SearchResult]=[];@Published var selected:Int64?;@Published var stats:[String:Int]=[:];@Published var progress=IndexProgress()
     @Published var searching=false;@Published var hasMore=false;@Published var status="";@Published var message="";@Published var showSettings=false;@Published var mode="安静";@Published var exclusions="";@Published var formulas=false
     @Published var previewPage=0
     @Published var previewNavigation=PreviewNavigation()
     @Published private(set) var loadedPreview:PreviewSnapshot?
     @Published private(set) var loadingPreview=false
-    private struct PreviewContext:Equatable {var fileID:Int64;var query:String;var allTerms:Bool}
-    private struct PreviewCacheKey:Hashable {var fileID:Int64;var indexedStamp:String;var indexedAt:Double;var query:String;var allTerms:Bool}
+    private struct PreviewContext:Equatable {var fileID:Int64;var query:String;var allTerms:Bool;var semanticHybrid:Bool}
+    private struct PreviewCacheKey:Hashable {var fileID:Int64;var indexedStamp:String;var indexedAt:Double;var query:String;var allTerms:Bool;var semanticHybrid:Bool}
     private struct PreviewCacheEntry {let key:PreviewCacheKey;let snapshot:PreviewSnapshot}
     private static let previewCacheCapacity=5
     private var previewContext:PreviewContext?
-    private var resultQuery="";private var resultAllTerms=true
+    private var resultQuery="";private var resultAllTerms=true;private var resultSemanticHybrid=false
     private var directPreviewCache:PreviewSnapshot?
     private var summaryPreviewCache:[PreviewCacheEntry]=[]
     private var previewTask:Task<Void,Never>?
@@ -59,6 +60,7 @@ import WenmiCore
         let worker=Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("WenmiWorker")
         indexer=Indexer(database:database,worker:worker)
         mode=database.setting("mode") ?? "安静";exclusions=database.setting("exclusions") ?? ExclusionPolicy.defaults;formulas=database.setting("formulas")=="1"
+        if database.setting("searchMode") == "semantic" { semanticHybrid = true }
         history=(database.setting("history") ?? "").components(separatedBy:"\n").filter {!$0.isEmpty}
         reconcileSeconds=database.setting("reconcileSeconds") ?? "86400"
         guard startIndexing else {return}
@@ -110,7 +112,8 @@ import WenmiCore
                     let payload=await Task.detached(priority:.utility) {
                         let coverages=try? db.allCoverages()
                         let folders=(try? db.roots()) ?? []
-                        return (coverages,folders)
+                        let vecCov=db.vectorCoverage()
+                        return (coverages,folders,vecCov)
                     }.value
                     guard let self,!Task.isCancelled else {return}
                     if let (global,byRoot)=payload.0 {
@@ -119,6 +122,7 @@ import WenmiCore
                         if self.stats != global.states {self.stats=global.states}
                     }
                     if self.roots != payload.1 {self.roots=payload.1}
+                    if self.vectorStatus != payload.2 {self.vectorStatus=payload.2}
                     self.refreshTask=nil
                     if self.refreshAgain {
                         self.refreshAgain=false
@@ -149,14 +153,14 @@ import WenmiCore
     func search(loadMore:Bool=false) {
         searchTask?.cancel();cancel.cancel();cancel=Cancellation();let token=cancel
         if !loadMore {nextOffset=0}
-        var options=SearchOptions();options.query=query;options.filename=filename;options.category=category;options.allTerms=allTerms;options.rootID=rootID;options.onlyIssues=onlyIssues;options.issueKind=issueKind;options.onlyExcluded=onlyExcluded;options.sort=sort;options.offset=nextOffset;options.limit=100
+        var options=SearchOptions();options.query=query;options.filename=filename;options.category=category;options.allTerms=allTerms;options.semanticHybrid=semanticHybrid;options.rootID=rootID;options.onlyIssues=onlyIssues;options.issueKind=issueKind;options.onlyExcluded=onlyExcluded;options.sort=sort;options.offset=nextOffset;options.limit=100
         let db=database;searching=true;lastSearch=Date()
         searchTask=Task {
             do {
                 if !loadMore {try await Task.sleep(nanoseconds:250_000_000)}
                 let page=try await Task.detached(priority:.userInitiated) {try autoreleasepool {try db.searchSummaries(options,cancel:token)}}.value
                 guard !Task.isCancelled,!token.isCancelled else {return}
-                resultQuery=options.query;resultAllTerms=options.allTerms
+                resultQuery=options.query;resultAllTerms=options.allTerms;resultSemanticHybrid=options.semanticHybrid
                 if loadMore {let ids=Set(results.map(\.id));results.append(contentsOf:page.results.filter {!ids.contains($0.id)})} else {results=page.results}
                 let liveVersions=Dictionary(uniqueKeysWithValues:results.map {($0.id,($0.file.indexedStamp,$0.file.indexedAt))})
                 summaryPreviewCache.removeAll {entry in
@@ -184,7 +188,7 @@ import WenmiCore
             pendingPreviewNavigation=false
             return
         }
-        let context=PreviewContext(fileID:selected.id,query:resultQuery,allTerms:resultAllTerms)
+        let context=PreviewContext(fileID:selected.id,query:resultQuery,allTerms:resultAllTerms,semanticHybrid:resultSemanticHybrid)
         let contextChanged=previewContext != context
         if contextChanged {
             if previewContext?.fileID != selected.id {renderedMarkdown=false}
@@ -216,7 +220,8 @@ import WenmiCore
             indexedStamp:selected.file.indexedStamp,
             indexedAt:selected.file.indexedAt,
             query:resultQuery,
-            allTerms:resultAllTerms
+            allTerms:resultAllTerms,
+            semanticHybrid:resultSemanticHybrid
         )
         if contextChanged || loadedPreview?.result.id != selected.id {
             loadedPreview=nil
@@ -243,11 +248,11 @@ import WenmiCore
             do {
                 let loadedResult=try await Task.detached(priority:.userInitiated) {
                     try autoreleasepool {
-                        try db.loadPreview(fileID:key.fileID,query:key.query,allTerms:key.allTerms,cancel:cancelToken)
+                        try db.loadPreview(fileID:key.fileID,query:key.query,allTerms:key.allTerms,semanticHybrid:key.semanticHybrid,cancel:cancelToken)
                     }
                 }.value
                 guard let self,!Task.isCancelled,!cancelToken.isCancelled,self.previewRequestToken==token else {return}
-                guard let current=self.selectedResult,current.isSummaryOnly,current.id==key.fileID,self.resultQuery==key.query,self.resultAllTerms==key.allTerms else {return}
+                guard let current=self.selectedResult,current.isSummaryOnly,current.id==key.fileID,self.resultQuery==key.query,self.resultAllTerms==key.allTerms,self.resultSemanticHybrid==key.semanticHybrid else {return}
                 self.inFlightPreviewKey=nil
                 self.loadingPreview=false
                 if let loadedResult {
@@ -257,7 +262,8 @@ import WenmiCore
                         indexedStamp:loadedResult.file.indexedStamp,
                         indexedAt:loadedResult.file.indexedAt,
                         query:key.query,
-                        allTerms:key.allTerms
+                        allTerms:key.allTerms,
+                        semanticHybrid:key.semanticHybrid
                     )
                     self.storeSummaryPreview(snapshot,for:actualKey)
                     self.loadedPreview=snapshot

@@ -1,11 +1,16 @@
-Wenmi 1.0.0 third-party components
+Wenmi 1.3.0 third-party components
 
 Calamine 0.31.0: MIT License. https://github.com/tafia/calamine
 Rust dependency versions are locked in SheetParser/Cargo.lock.
 Full bundled dependency notices are in THIRD_PARTY_LICENSES.txt.
 
+BAAI/bge-small-zh-v1.5: MIT License. https://huggingface.co/BAAI/bge-small-zh-v1.5
+Converted to Apple CoreML FP16 (`BgeSmallZh.mlmodelc`) and bundled with `vocab.txt`
+for 100% offline local Chinese semantic retrieval on Apple Silicon.
+
 Apple system frameworks and libraries: Foundation, AppKit, SwiftUI, PDFKit,
-CoreServices, Compression, SQLite3 and zlib are linked from macOS.
+CoreServices, CoreML, Accelerate, NaturalLanguage, Compression, SQLite3 and zlib
+are linked from macOS.
 
 LibreOffice is NOT bundled or modified. For legacy Word and PowerPoint,
 Wenmi invokes the user's existing /Applications/LibreOffice.app with a private

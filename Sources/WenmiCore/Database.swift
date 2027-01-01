@@ -48,6 +48,7 @@ public final class Database: @unchecked Sendable {
             CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE, ordinal INTEGER NOT NULL, payload BLOB NOT NULL);
             CREATE INDEX IF NOT EXISTS chunks_file ON chunks(file_id,ordinal);
             CREATE INDEX IF NOT EXISTS chunks_id_file ON chunks(id,file_id);
+            CREATE TABLE IF NOT EXISTS chunk_vectors(file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE, indexed_at REAL NOT NULL, model_ver INTEGER NOT NULL DEFAULT 1, scale REAL NOT NULL, vec_bin BLOB NOT NULL, vec_int8 BLOB NOT NULL);
             CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(tokens, content='', tokenize='unicode61', detail=full);
             """, on: w)
             try transaction(on: w) {
@@ -605,7 +606,223 @@ public final class Database: @unchecked Sendable {
         return (sql, args)
     }
 
+    public func upsertVector(fileID: Int64, indexedAt: Double, vector: QuantizedVector) throws {
+        try writeSynchronized {
+            try run(
+                "INSERT INTO chunk_vectors(file_id,indexed_at,model_ver,scale,vec_bin,vec_int8) VALUES(?,?,?,?,?,?) ON CONFLICT(file_id) DO UPDATE SET indexed_at=excluded.indexed_at,model_ver=excluded.model_ver,scale=excluded.scale,vec_bin=excluded.vec_bin,vec_int8=excluded.vec_int8",
+                [fileID, indexedAt, QuantizedVector.modelVersion, Double(vector.scale), vector.binaryData, vector.int8Data],
+                on: writer!
+            )
+        }
+    }
+
+    public func vectorCoverage() -> (vectorized: Int, eligible: Int) {
+        readSynchronized { conn in
+            let eligible = (try? run("SELECT COUNT(*) n FROM files WHERE excluded=0 AND indexed_stamp!=''", on: conn).first?["n"] as? Int64) ?? 0
+            let vectorized = (try? run("SELECT COUNT(*) n FROM chunk_vectors cv JOIN files f ON f.id=cv.file_id WHERE f.excluded=0 AND f.indexed_stamp!='' AND cv.model_ver=? AND abs(cv.indexed_at-f.indexed_at)<0.001", [QuantizedVector.modelVersion], on: conn).first?["n"] as? Int64) ?? 0
+            return (Int(vectorized), Int(eligible))
+        }
+    }
+
+    public func backfillVectors(limit: Int = 4, embedder: SemanticEmbedder = .shared, cancel: Cancellation? = nil) throws -> Int {
+        guard embedder.isAvailable else { return 0 }
+        let rows = try readSynchronized { conn in
+            try run("""
+                SELECT f.id, f.path, f.indexed_at
+                FROM files f
+                LEFT JOIN chunk_vectors cv ON cv.file_id=f.id AND cv.model_ver=? AND abs(cv.indexed_at-f.indexed_at)<0.001
+                WHERE f.excluded=0 AND f.indexed_stamp!='' AND cv.file_id IS NULL
+                ORDER BY f.modified DESC, f.id DESC
+                LIMIT ?
+                """, [QuantizedVector.modelVersion, limit], on: conn)
+        }
+        var updated = 0
+        for row in rows {
+            if cancel?.isCancelled == true { break }
+            guard let id = row["id"] as? Int64,
+                  let path = row["path"] as? String else { continue }
+            let indexedAt = (row["indexed_at"] as? Double) ?? 0
+            let segs: [Segment] = try readSynchronized { conn in
+                var collected: [Segment] = []
+                var chars = 0
+                try eachStoredChunk(id, on: conn) { _, parts, stop in
+                    for p in parts {
+                        collected.append(p)
+                        chars += p.text.count
+                        if chars >= 600 { stop = true; break }
+                    }
+                }
+                return collected
+            }
+            if cancel?.isCancelled == true { break }
+            let title = URL(fileURLWithPath: path).lastPathComponent
+            if let qvec = embedder.embedDocument(title: title, segments: segs) {
+                try upsertVector(fileID: id, indexedAt: indexedAt, vector: qvec)
+                updated += 1
+            }
+        }
+        return updated
+    }
+
+    private func baseFilterConditions(_ options: SearchOptions) -> (conditions: [String], args: [Any]) {
+        var conditions = ["roots.status != 'denied'", options.onlyExcluded ? "files.excluded=1" : "files.excluded=0"], args: [Any] = []
+        if let root = options.rootID { conditions.append("files.root_id=?"); args.append(root) }
+        if options.onlyIssues {
+            switch options.issueKind {
+            case "error": conditions.append("files.status='error'")
+            case "limited": conditions.append("files.status='limited'")
+            case "partial": conditions.append("files.status='partial'")
+            case "cloud": conditions.append("files.status='cloud'")
+            default: conditions.append("files.status IN ('error','limited','partial','cloud')")
+            }
+        }
+        if options.category != "全部类型" {
+            let extensions = Formats.all.filter { Formats.matches($0, category: options.category) }.sorted()
+            conditions.append("files.ext IN (" + extensions.map { _ in "?" }.joined(separator: ",") + ")")
+            args.append(contentsOf: extensions)
+        }
+        if !options.filename.isEmpty {
+            conditions.append("instr(wenmi_normalized(wenmi_name(files.path)),?)>0")
+            args.append(MatchEngine.normalized(options.filename).0)
+        }
+        return (conditions, args)
+    }
+
+    public func searchSemanticHybrid(_ options: SearchOptions, embedder: SemanticEmbedder = .shared, cancel: Cancellation = Cancellation()) throws -> SearchPage {
+        let trimmed = options.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            var plain = options; plain.semanticHybrid = false
+            return try searchSummaries(plain, cancel: cancel)
+        }
+        let keywords = LexicalQueryExpander.extractKeywords(trimmed, maxTerms: 14)
+        let exactTerms = MatchEngine.terms(trimmed)
+        let highlightTerms = exactTerms.count > 1 ? exactTerms : (keywords.isEmpty ? exactTerms : keywords)
+        let filter = baseFilterConditions(options)
+
+        // Track 1: Lexical FTS5 / CJK keyword-expansion recall + BM25-style ranking
+        var lexRanked: [Int64] = []
+        var lexHits: [Int64: Int] = [:]
+        var fileMap: [Int64: FileRecord] = [:]
+
+        if !keywords.isEmpty && !cancel.isCancelled {
+            var checks: [String] = []
+            var lexArgs = filter.args
+            for kw in keywords {
+                checks.append("files.id IN (SELECT chunks.file_id FROM search JOIN chunks ON chunks.id=search.rowid WHERE search MATCH ?)")
+                lexArgs.append("\"" + MatchEngine.tokens(kw) + "\"")
+            }
+            var lexConds = filter.conditions
+            lexConds.append("(" + checks.joined(separator: " OR ") + ")")
+            let sql = "SELECT files.* FROM files JOIN roots ON roots.id=files.root_id WHERE " + lexConds.joined(separator: " AND ") + " LIMIT 400"
+            let lexCandidates = try readSynchronized { conn in try run(sql, lexArgs, on: conn).map(file) }
+            var scoredLex: [(score: Double, id: Int64)] = []
+            for f in lexCandidates {
+                if cancel.isCancelled { break }
+                if access(f.path, R_OK) != 0 && (errno == EACCES || errno == EPERM) { continue }
+                fileMap[f.id] = f
+                let (score, hits): (Double, Int) = try autoreleasepool {
+                    try readSynchronized { conn in
+                        try readTransaction(on: conn) {
+                            var matchedTerms = Set<Int>()
+                            var totalHits = 0
+                            var titleHits = 0
+                            let normName = MatchEngine.normalized(f.name).0
+                            for (ti, kw) in keywords.enumerated() where normName.contains(kw) {
+                                matchedTerms.insert(ti); titleHits += 1
+                            }
+                            try self.eachStoredChunk(f.id, on: conn) { _, parts, stop in
+                                if cancel.isCancelled { stop = true; return }
+                                if let ch = MatchEngine.match(parts, terms: keywords, all: false, cancel: cancel) {
+                                    totalHits = min(MatchEngine.displayHitLimit, totalHits + ch.count)
+                                    for h in ch { matchedTerms.insert(h.termIndex) }
+                                    if totalHits >= 100 && matchedTerms.count == keywords.count { stop = true }
+                                }
+                            }
+                            let coverage = Double(matchedTerms.count) / Double(max(1, keywords.count))
+                            let tfSat = Double(totalHits) / (Double(totalHits) + 2.5)
+                            let s = coverage * 4.0 + tfSat * 1.5 + Double(titleHits) * 0.8
+                            return (s, totalHits)
+                        }
+                    }
+                }
+                if score > 0 {
+                    scoredLex.append((score, f.id))
+                    lexHits[f.id] = hits
+                }
+            }
+            scoredLex.sort { $0.score > $1.score }
+            lexRanked = scoredLex.prefix(80).map(\.id)
+        }
+
+        // Track 2: Apple CoreML BGE-small-zh 1-bit Hamming coarse scan + INT8 Accelerate cosine rescore
+        var denseRanked: [Int64] = []
+        if !cancel.isCancelled, let queryVec = embedder.embedQuery(trimmed) {
+            let queryBin = QuantizedVector.packBinary(queryVec)
+            let vecSQL = """
+                SELECT files.*, cv.scale, cv.vec_bin, cv.vec_int8
+                FROM chunk_vectors cv
+                JOIN files ON files.id=cv.file_id
+                JOIN roots ON roots.id=files.root_id
+                WHERE cv.model_ver=? AND \(filter.conditions.joined(separator: " AND "))
+                """
+            var vecArgs: [Any] = [QuantizedVector.modelVersion]
+            vecArgs.append(contentsOf: filter.args)
+
+            let rows = try readSynchronized { conn in try run(vecSQL, vecArgs, on: conn) }
+            var coarse: [(hamming: Int, rowIndex: Int)] = []
+            coarse.reserveCapacity(rows.count)
+            for (idx, row) in rows.enumerated() {
+                if cancel.isCancelled { break }
+                guard let bin = row["vec_bin"] as? Data else { continue }
+                let h = QuantizedVector.hammingSimilarity(queryWords: queryBin, docBinaryData: bin)
+                coarse.append((h, idx))
+            }
+            coarse.sort { $0.hamming > $1.hamming }
+            var fine: [(cos: Float, id: Int64)] = []
+            for item in coarse.prefix(120) {
+                if cancel.isCancelled { break }
+                let row = rows[item.rowIndex]
+                guard let qdata = row["vec_int8"] as? Data,
+                      let scale = row["scale"] as? Double else { continue }
+                let f = file(row)
+                if access(f.path, R_OK) != 0 && (errno == EACCES || errno == EPERM) { continue }
+                let cos = QuantizedVector.cosineInt8(query: queryVec, docInt8Data: qdata, scale: Float(scale))
+                if cos >= 0.36 {
+                    fileMap[f.id] = f
+                    fine.append((cos, f.id))
+                }
+            }
+            fine.sort { $0.cos > $1.cos }
+            denseRanked = fine.prefix(80).map(\.id)
+        }
+
+        // RRF Fusion (k=60, w_lex=0.35, w_dense=0.65 — validated on wenmi-zh-office-bench-v1!)
+        let k = 60.0
+        var rrfScores: [Int64: Double] = [:]
+        for (idx, id) in lexRanked.enumerated() {
+            rrfScores[id, default: 0] += 0.35 / (k + Double(idx + 1))
+        }
+        for (idx, id) in denseRanked.enumerated() {
+            rrfScores[id, default: 0] += 0.65 / (k + Double(idx + 1))
+        }
+        let orderedIDs = rrfScores.sorted { a, b in
+            if abs(a.value - b.value) > 1e-9 { return a.value > b.value }
+            return a.key < b.key
+        }.map(\.key)
+
+        let slice = orderedIDs.dropFirst(options.offset).prefix(options.limit)
+        let results: [SearchResult] = slice.compactMap { id in
+            guard let f = fileMap[id] else { return nil }
+            return SearchResult(summaryFile: f, hitCount: lexHits[id] ?? 0, terms: highlightTerms)
+        }
+        let nextOffset = options.offset + results.count
+        return SearchPage(results: results, hasMore: nextOffset < orderedIDs.count, checked: orderedIDs.count, cancelled: cancel.isCancelled, nextOffset: nextOffset)
+    }
+
     public func searchSummaries(_ options: SearchOptions, cancel: Cancellation = Cancellation()) throws -> SearchPage {
+        if options.semanticHybrid && !options.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return try searchSemanticHybrid(options, cancel: cancel)
+        }
         let terms = MatchEngine.terms(options.query)
         let query = try candidateQuery(options, terms: terms)
         if cancel.isCancelled {
@@ -658,9 +875,19 @@ public final class Database: @unchecked Sendable {
         return SearchPage(results: results, hasMore: scanned < candidates.count, checked: scanned, cancelled: cancel.isCancelled, nextOffset: options.offset + scanned)
     }
 
-    public func loadPreview(fileID: Int64, query: String, allTerms: Bool, cancel: Cancellation = Cancellation()) throws -> SearchResult? {
+    public func loadPreview(fileID: Int64, query: String, allTerms: Bool, semanticHybrid: Bool = false, cancel: Cancellation = Cancellation()) throws -> SearchResult? {
         if cancel.isCancelled { return nil }
-        let terms = MatchEngine.terms(query)
+        let rawTerms = MatchEngine.terms(query)
+        let terms: [String]
+        let effectiveAll: Bool
+        if semanticHybrid {
+            let expanded = LexicalQueryExpander.extractKeywords(query, maxTerms: 14)
+            terms = expanded.isEmpty ? rawTerms : expanded
+            effectiveAll = false
+        } else {
+            terms = rawTerms
+            effectiveAll = allTerms
+        }
         guard terms.count <= 16, terms.allSatisfy({ $0.unicodeScalars.count <= 256 }) else {
             throw WMError.message("请使用不超过 16 个关键词，每个不超过 256 个字符")
         }
@@ -677,7 +904,7 @@ public final class Database: @unchecked Sendable {
             }
         }
         guard !cancel.isCancelled, let (live, parts) = snapshot else { return nil }
-        let hits = terms.isEmpty ? [] : (MatchEngine.match(parts, terms: terms, all: allTerms, cancel: cancel) ?? [])
+        let hits = terms.isEmpty ? [] : (MatchEngine.match(parts, terms: terms, all: effectiveAll, cancel: cancel) ?? [])
         if cancel.isCancelled { return nil }
         return SearchResult(file: live, segments: parts, hits: hits, terms: terms)
     }

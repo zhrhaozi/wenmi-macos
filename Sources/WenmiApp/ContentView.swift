@@ -40,7 +40,7 @@ struct ContentView:View {
         }
         .background(Color(nsColor:.windowBackgroundColor))
         .onChange(of:model.query) {_,_ in model.search()}.onChange(of:model.filename) {_,_ in model.search()}
-        .onChange(of:model.category) {_,_ in model.search()}.onChange(of:model.allTerms) {_,_ in model.search()}
+        .onChange(of:model.category) {_,_ in model.search()}.onChange(of:model.allTerms) {_,_ in model.search()}.onChange(of:model.semanticHybrid) {_,val in try? model.database.setSetting("searchMode", val ? "semantic" : "exact"); model.search()}
         .onChange(of:model.onlyExcluded) {_,_ in model.search()}
         .onChange(of:model.rootID) {_,_ in model.search()}.onChange(of:model.onlyIssues) {_,_ in model.search()}.onChange(of:model.issueKind) {_,_ in if model.onlyIssues {model.search()}}.onChange(of:model.sort) {_,_ in model.search()}
         .onChange(of:model.selected) {_,_ in model.updatePreview()}
@@ -79,6 +79,7 @@ struct ContentView:View {
                         .help("已保留可搜索的正文。旧版重新排队时清除了这些文件的提取状态说明。")
                 }
                 if model.coverage.unknown>0 {Text("旧缓存正文核验中 \(model.coverage.unknown)").font(.system(size:10)).foregroundStyle(.secondary)}
+                if model.vectorStatus.eligible>0 {Text("语义向量 \(model.vectorStatus.vectorized)/\(model.vectorStatus.eligible)").font(.system(size:10)).foregroundStyle(.secondary)}
                 Text(model.indexStatus.activity).font(.caption.weight(.medium)).foregroundStyle(model.progress.paused ? Color.orange : teal)
                 ViewThatFits(in:.horizontal) {
                     HStack {indexToggle;indexRefresh}
@@ -103,7 +104,20 @@ struct ContentView:View {
     private var filters:some View {
         HStack(spacing:12) {
             Picker("类型",selection:$model.category) {ForEach(Formats.categories,id:\.self) {Text($0)}}.labelsHidden().frame(width:154)
-            Picker("匹配",selection:$model.allTerms) {Text("全部关键词").tag(true);Text("任一关键词").tag(false)}.labelsHidden().frame(width:120)
+            Picker("匹配",selection:Binding<String>(
+                get: { model.semanticHybrid ? "semantic" : (model.allTerms ? "all" : "any") },
+                set: { mode in
+                    switch mode {
+                    case "semantic": model.semanticHybrid = true
+                    case "any": model.semanticHybrid = false; model.allTerms = false
+                    default: model.semanticHybrid = false; model.allTerms = true
+                    }
+                }
+            )) {
+                Text("全部关键词").tag("all")
+                Text("任一关键词").tag("any")
+                Text("智能混合语义").tag("semantic")
+            }.labelsHidden().frame(width:128).help("智能混合语义：融合本地 CoreML 中文语义向量与词法检索（RRF），支持口语化与同义改写查询")
             if model.onlyIssues {
                 Picker("问题类型",selection:$model.issueKind) {
                     Text("全部问题").tag("all")

@@ -1,5 +1,12 @@
 # 版本记录
 
+## 1.3.0（build 11）
+
+- **离线智能混合语义检索（Apple Silicon 原生 CoreML）**：内置由 `BAAI/bge-small-zh-v1.5` 转换并编译的原生 CoreML FP16 向量模型（`BgeSmallZh.mlmodelc`，约 45 MB，零 Python/外部运行时依赖）及纯 Swift BERT WordPiece 分词器，在神经网络引擎/GPU/CPU 上完全离线运行。
+- **双路 RRF 混合召回与口语查公文能力**：筛选栏新增「智能混合语义」匹配模式（同时保留原「全部关键词」「任一关键词」精确模式并记忆上次选择），融合 Apple `NaturalLanguage` 中文分词/二元字词法检索与 512 维语义向量检索（RRF `k=60, w_lex=0.35, w_dense=0.65`），支持口语化提问、同义改写查询并自动高亮相关关键词。
+- **SQLite 极简量化向量存储（零破坏平滑升级）**：新增 `chunk_vectors` 增量表，每篇文档仅占 **64 B 1-bit 二值向量 + 512 B INT8 向量 + 4 B scale**（10 万段常驻内存粗扫仅约 6.1 MB）；采用 ARM64 硬件 `nonzeroBitCount` 汉明粗排 Top-120 + `Accelerate vDSP_dotpr` 精确重算。现有 1.2.x 索引库升级后无需清空重建，后台空闲时增量回填语义向量并在侧栏显示进度。
+- **CLI 与测试验证**：`wenmi-cli search` 新增 `--semantic` 参数，`wenmi-cli inspect` 输出向量覆盖统计；通过全部 93 项自动化测试（原 90 项零退化 + 新增 3 项 Stage 2 量化/CoreML/混合检索端到端测试）。
+
 1.2.6（build 10）
 
 右侧“命中片段”上方新增可上下拖动的分隔条。切换文档、重新搜索或重启后保留调整过的高度。窗口缩小时自动给正文和命中列表留出阅读空间，无命中时正文占满预览区域。

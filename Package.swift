@@ -6,7 +6,7 @@ let package = Package(
     products: [.executable(name: "Wenmi", targets: ["WenmiApp"]), .executable(name: "WenmiWorker", targets: ["WenmiWorker"]), .executable(name: "wenmi-cli", targets: ["WenmiCLI"])],
     targets: [
         .target(name: "CPlatform", linkerSettings: [.linkedLibrary("sqlite3"), .linkedLibrary("z")]),
-        .target(name: "WenmiCore", dependencies: ["CPlatform"], linkerSettings: [.linkedFramework("PDFKit"), .linkedFramework("AppKit"), .linkedFramework("CoreServices")]),
+        .target(name: "WenmiCore", dependencies: ["CPlatform"], linkerSettings: [.linkedFramework("PDFKit"), .linkedFramework("AppKit"), .linkedFramework("CoreServices"), .linkedFramework("CoreML"), .linkedFramework("Accelerate"), .linkedFramework("NaturalLanguage")]),
         .executableTarget(name: "WenmiApp", dependencies: ["WenmiCore"]),
         .executableTarget(name: "WenmiWorker", dependencies: ["WenmiCore"]),
         .executableTarget(name: "WenmiCLI", dependencies: ["WenmiCore"]),

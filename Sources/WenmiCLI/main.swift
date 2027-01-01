@@ -44,7 +44,7 @@ do {
         }
         indexer.shutdown();if let idle=Double(argument("--idle-seconds") ?? ""),idle>0,idle<=60 {database.checkpoint();Thread.sleep(forTimeInterval:idle)};try emit(["stats":database.stats(),"seconds":Date().timeIntervalSince(start),"integrity":try database.integrity(),"error":indexer.snapshot().error])
     case "search":
-        var options=SearchOptions();options.query=args.count>1 && args[1] != "--data" ? args[1] : "";options.allTerms = !args.contains("--any");options.onlyIssues=args.contains("--issues")
+        var options=SearchOptions();options.query=args.count>1 && args[1] != "--data" ? args[1] : "";options.allTerms = !args.contains("--any");options.semanticHybrid = args.contains("--semantic");options.onlyIssues=args.contains("--issues")
         let page=try database.searchSummaries(options)
         let queryTerms=MatchEngine.terms(options.query)
         let items:[[String:Any]]=try page.results.map {r in
@@ -52,14 +52,16 @@ do {
                 return ["path":r.file.path,"status":r.file.status,"warning":r.file.warning,"hits":0,"snippet":r.snippet,"locations":[String]()]
             }
             return try autoreleasepool {
-                if let preview=try database.loadPreview(fileID:r.id,query:options.query,allTerms:options.allTerms) {
+                if let preview=try database.loadPreview(fileID:r.id,query:options.query,allTerms:options.allTerms,semanticHybrid:options.semanticHybrid) {
                     return ["path":preview.file.path,"status":preview.file.status,"warning":preview.file.warning,"hits":preview.hits.count,"snippet":preview.snippet,"locations":preview.hits.prefix(20).map {h in preview.segments[h.segment].location}]
                 }
                 return ["path":r.file.path,"status":r.file.status,"warning":r.file.warning,"hits":r.hitCount,"snippet":r.snippet,"locations":[String]()]
             }
         }
-        try emit(["results":items,"hasMore":page.hasMore,"checked":page.checked])
-    case "inspect":try emit(["stats":database.stats(),"integrity":try database.integrity(),"roots":try database.roots().map {["path":$0.path,"status":$0.status,"message":$0.message]}])
+        try emit(["results":items,"hasMore":page.hasMore,"checked":page.checked,"semanticHybrid":options.semanticHybrid])
+    case "inspect":
+        let vec=database.vectorCoverage()
+        try emit(["stats":database.stats(),"vectors":["vectorized":vec.vectorized,"eligible":vec.eligible],"integrity":try database.integrity(),"roots":try database.roots().map {["path":$0.path,"status":$0.status,"message":$0.message]}])
     default:throw WMError.message("未知命令")
     }
 } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
